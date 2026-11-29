@@ -78,3 +78,37 @@ def test_boite_selectionnable_sans_toucher_au_style(app):
     copier.click()
     assert QApplication.clipboard().text() == "An unexpected Exception has occured!\nTraceback ..."
     app.setStyleSheet("")
+
+
+def test_crochet_tolerant_a_une_valeur_qui_n_est_pas_une_exception(capsys):
+    """[L-80] SmartTeacher, Safari 27 : ``sys.excepthook`` appelé avec une fonction en valeur et un texte en trace ;
+    ``traceback.print_exception`` levait « 'str' object has no attribute 'tb_frame' » et perdait l'appelant."""
+    import traceback
+
+    def lire_fichier():
+        pass
+
+    erreurs.tolerant(traceback.print_exception)(TypeError, lire_fichier, "trace")
+    sortie = capsys.readouterr().err
+    assert "sys.excepthook appelé sans exception" in sortie and "lire_fichier" in sortie and "'trace'" in sortie
+    assert "test_crochet_tolerant_a_une_valeur" in sortie  # l'appelant
+    crochet = erreurs.tolerant(print)
+    assert erreurs.tolerant(crochet) is crochet
+
+
+def test_crochet_tolerant_laisse_passer_une_vraie_exception():
+    vues = []
+    try:
+        raise ValueError("x")
+    except ValueError as e:
+        erreurs.tolerant(lambda *t: vues.append(t))(type(e), e, e.__traceback__)
+    assert vues[0][0] is ValueError and vues[0][2] is not None
+
+
+def test_crochet_tolerant_garde_l_exception_quand_seule_la_trace_est_fausse():
+    vues = []
+    try:
+        raise KeyError("k")
+    except KeyError as e:
+        erreurs.tolerant(lambda *t: vues.append(t))(ValueError, e, "trace")
+        assert vues[0][0] is KeyError and vues[0][2] is e.__traceback__

@@ -45,6 +45,15 @@ scenario("fil_bloque", () => { avancer(10, { qt: false, tics: false }); avancer(
 scenario("qt_arretee", () => { avancer(10, { qt: false }); avancer(2); });
 // Un message très long (chemin de sujet, puis la cause) : son début et sa fin restent.
 scenario("message_long", () => { m.print("bilan " + "x".repeat(1500) + " : Error: chemin refusé : la cause"); avancer(1); });
+// [L-80] : une promesse rejetée nomme le type et la valeur de son rejet (texte, fonction, erreur avec sa pile).
+scenario("rejet_texte", () => { emettre("window", "unhandledrejection", { reason: "invalid exception object" }); avancer(1); });
+scenario("rejet_fonction", () => { emettre("window", "unhandledrejection", { reason: function lire_fichier() { return 1; } }); avancer(1); });
+scenario("rejet_erreur", () => { const e = new TypeError("invalid exception object"); e.stack = "TypeError: invalid exception object\n    at set_exception (_future_helper.py:7)"; emettre("window", "unhandledrejection", { reason: e }); avancer(1); });
+// [L-79] : une ligne de l'application est scellée sans attendre le tic (la page meurt souvent avant lui).
+scenario("note_application", () => { window.qtpy6BoiteNoire.noter("feuille 1 : soumise"); });
+// [L-77] : le tas et la pile C d'un module Emscripten simulé (64 Mo, pile de 5 Mo dont 1 Mo utilisé).
+resultat.wasm = m.etat_wasm({ HEAP8: { length: 64 * 1048576 }, _emscripten_stack_get_base: () => 6 * 1048576,
+                              _emscripten_stack_get_end: () => 1048576, stackSave: () => 5 * 1048576 });
 // Visite suivante (B4) : la boîte laissée par une page morte sans pagehide, relue par un module neuf. Cachée : libérée par
 // le navigateur pendant qu'elle était cachée (onglet caché, puis plus rien) ; visible : vraiment tuée (fil bloqué).
 const visite_suivante = async (nom, f) => {

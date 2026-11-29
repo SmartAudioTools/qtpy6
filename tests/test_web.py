@@ -2380,3 +2380,28 @@ def test_touche_en_pleine_composition_valide_le_mot(touche):
                "entree": ["compositionend=bonjour", "keydown=Enter", "keyup=Enter"],
                "suggestion": ["beforeinput:insertText=bonjour "]}[touche]
     assert journal[-len(attendu):] == attendu, journal
+
+
+def test_rejet_d_une_promesse_par_une_valeur_qui_n_est_pas_une_erreur():
+    """[L-80] SmartTeacher : ``_pyodide._future_helper.set_exception(fut, "…")`` levait « invalid exception object » et
+    l'``await`` restait suspendu pour toujours ; il lève désormais un ``RejetJs`` qui nomme la valeur."""
+    import asyncio
+    import types
+
+    from qtpy6 import web
+
+    aide = types.SimpleNamespace(set_exception=lambda fut, val: fut.set_exception(val))
+    web._rejets_tolerants(aide)
+    web._rejets_tolerants(aide)  # une fois suffit : pas d'enveloppe sur l'enveloppe
+
+    async def attendre():
+        fut = asyncio.get_running_loop().create_future()
+        aide.set_exception(fut, "invalid exception object")
+        return await fut
+
+    with pytest.raises(web.RejetJs, match="str 'invalid exception object'"):
+        asyncio.run(attendre())
+    erreur = ValueError("vraie")
+    fut = asyncio.new_event_loop().create_future()
+    aide.set_exception(fut, erreur)
+    assert fut.exception() is erreur

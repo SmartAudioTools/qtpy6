@@ -21,14 +21,37 @@ def lire(cle):
 
 
 def ecrire(cle, texte):
-    """Range ``texte`` sous ``cle`` ; False si le navigateur refuse (stockage plein ou interdit : l'application continue)."""
+    """Range ``texte`` sous ``cle`` ; False si le navigateur refuse (stockage plein ou interdit : l'application continue).
+    Le refus va dans la boîte noire avec ce qui le fait comprendre : l'erreur du navigateur (QuotaExceededError : plein ;
+    SecurityError : interdit, navigation privée ou cookies refusés), la taille refusée, et ce que le stockage de la page
+    tient déjà ([L-76] SmartTeacher : « copie non rangée » sans motif)."""
     import js  # noqa: PLC0415
 
     try:
         js.localStorage.setItem(cle, texte)
-    except Exception:  # noqa: BLE001 - QuotaExceededError, SecurityError : la raison n'y change rien
+    except Exception as erreur:  # noqa: BLE001 - QuotaExceededError, SecurityError : l'application continue
+        try:
+            _noter_refus(cle, texte, erreur)
+        except Exception:  # noqa: BLE001, S110 - noter le refus ne doit jamais changer ce que rend ecrire
+            pass
         return False
     return True
+
+
+def _noter_refus(cle: str, texte: str, erreur: BaseException) -> None:
+    import js  # noqa: PLC0415
+
+    from . import boite_noire  # noqa: PLC0415
+
+    try:
+        n = js.localStorage.length
+        tenu = sum(len(js.localStorage.key(i) or "") + len(js.localStorage.getItem(js.localStorage.key(i)) or "")
+                   for i in range(n))
+        occupe = f"{n} clés, {tenu} caractères"
+    except Exception as e:  # noqa: BLE001 - stockage interdit : même le lire lève
+        occupe = f"illisible ({e})"
+    boite_noire.noter(f"stockage refusé pour « {cle[:120]} » ({len(texte)} caractères) : {erreur} ; "
+                      f"déjà tenu : {occupe}")
 
 
 def effacer(cle):

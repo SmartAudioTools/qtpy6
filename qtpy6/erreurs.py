@@ -13,11 +13,44 @@ Repris de SmartFramework (``ui/exceptionDialog.py``, qui l'installait à l'impor
 import sys
 import threading
 import traceback
+import types
 
 from qtpy6.QtCore import QObject, Qt, Signal
 from qtpy6.QtWidgets import QApplication, QMessageBox
 
 _relais = None
+
+
+def _court(objet: object) -> str:
+    texte = repr(objet)
+    return texte if len(texte) <= 200 else texte[:200] + "…"
+
+
+def normaliser(exc_type: object, exc_value: object, exc_traceback: object) -> tuple:
+    """Le triplet d'un appel à ``sys.excepthook``, rendu valide : un appel qui ne passe pas une exception (une fonction en
+    valeur et un texte en trace, Safari à la sortie de la page, [L-80] SmartTeacher) devient un ``TypeError`` qui dit ce qui
+    a été passé et d'où vient l'appel. ``traceback.print_exception`` (le crochet de Pyodide) levait sinon à son tour, et la
+    trace en console perdait l'appelant."""
+    if isinstance(exc_value, BaseException) and (exc_traceback is None or isinstance(exc_traceback, types.TracebackType)):
+        return exc_type, exc_value, exc_traceback
+    if isinstance(exc_value, BaseException):  # seule la trace est fausse : l'exception garde la sienne
+        return type(exc_value), exc_value, exc_value.__traceback__
+    appel = "".join(traceback.format_stack(limit=14)[:-2])
+    erreur = TypeError(f"sys.excepthook appelé sans exception : type {_court(exc_type)}, valeur {_court(exc_value)}, "
+                       f"trace {_court(exc_traceback)} ; appelé depuis :\n{appel}")
+    return TypeError, erreur, None
+
+
+def tolerant(crochet):
+    """``crochet`` (un ``sys.excepthook``) qui reçoit toujours un triplet valide (``normaliser``)."""
+    if getattr(crochet, "_tolerant", False):
+        return crochet
+
+    def crochet_tolerant(exc_type, exc_value=None, exc_traceback=None):
+        crochet(*normaliser(exc_type, exc_value, exc_traceback))
+
+    crochet_tolerant._tolerant = True
+    return crochet_tolerant
 
 
 def boite(message):
@@ -46,7 +79,8 @@ class _Relais(QObject):
             QApplication(sys.argv)
         boite(message).exec()
 
-    def crochet(self, exc_type, exc_value, exc_traceback):
+    def crochet(self, exc_type, exc_value=None, exc_traceback=None):
+        exc_type, exc_value, exc_traceback = normaliser(exc_type, exc_value, exc_traceback)
         self.precedent(exc_type, exc_value, exc_traceback)
         self.emettre(exc_type, exc_value, exc_traceback)
 

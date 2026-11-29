@@ -76,3 +76,23 @@ def test_message_long_garde_sa_fin(scenarios: dict) -> None:
     """La cause d'une erreur suit souvent un long chemin : coupé au milieu, le message la garde (W968 SmartTeacher)."""
     ligne = next(l for l in scenarios["message_long"]["lignes"] if l.startswith("bilan "))
     assert ligne.endswith("Error: chemin refusé : la cause") and " … " in ligne and len(ligne) < 1100, ligne
+
+
+def test_rejet_nomme_sa_valeur(scenarios: dict) -> None:
+    """[L-80] SmartTeacher : « promesse rejetée : … » ne disait ni le type ni l'origine de la valeur."""
+    assert scenarios["rejet_texte"]["lignes"] == ["promesse rejetée : [string] invalid exception object"]
+    (fonction,) = scenarios["rejet_fonction"]["lignes"]
+    assert fonction.startswith("promesse rejetée : [Function] lire_fichier : function lire_fichier()")
+    (erreur,) = scenarios["rejet_erreur"]["lignes"]
+    assert erreur.startswith("promesse rejetée : [TypeError] TypeError: invalid exception object ; pile : ")
+    assert "_future_helper.py:7" in erreur
+
+
+def test_note_de_l_application_scellee_aussitot(scenarios: dict) -> None:
+    """[L-79] SmartTeacher : la page tuée 2 s après « feuille 1 : soumise » ; la ligne doit survivre sans tic."""
+    assert scenarios["note_application"]["lignes"] == ["feuille 1 : soumise"]
+
+
+def test_tas_et_pile_du_module_wasm(scenarios: dict) -> None:
+    """[L-77] SmartTeacher : « memory access out of bounds » ; le tas et la pile C se relèvent."""
+    assert scenarios["wasm"] == {"tas": 64, "pile": 1024, "taille": 5120, "sp": 5 * 1048576}

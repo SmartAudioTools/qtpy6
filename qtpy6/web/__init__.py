@@ -39,7 +39,7 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from qtpy6.QtGui import QFont
@@ -85,6 +85,7 @@ def application(polices: str | os.PathLike[str] | None = None, defaut: QFont | t
         # QApplication dont la dernière référence Python disparaît est détruite, et toutes ses fenêtres avec elle
         _ramasser(app)
         if navigateur():
+            _exceptions_tolerantes()
             for police in sorted(Path(polices).glob("*.[to]tf")) if polices else ():
                 QFontDatabase.addApplicationFont(str(police))
             if defaut is not None:
@@ -233,7 +234,7 @@ _VALIDER_LA_COMPOSITION = """let compose = false, mot = "", debut = 0, longueur 
       }
       const ligne = e.inputType === "insertLineBreak" || e.inputType === "insertParagraph";
       // un texte avec lettre ou chiffre (suggestion, autocorrection) remplace le mot : la plage du beforeinput est juste
-      const separe = e.inputType === "insertText" && !/[\p{L}\p{N}]/u.test(e.data || "");
+      const separe = e.inputType === "insertText" && !/[\\p{L}\\p{N}]/u.test(e.data || "");
       if (!compose || !(ligne || separe) || !de_qt(el)) return;
       compose = false;
       el.dispatchEvent(new CompositionEvent("compositionend", {data: mot, bubbles: true}));
@@ -424,6 +425,52 @@ def _dessiner_aussitot():
         };
         for (const nom of ["wheel", "pointerdown", "pointermove", "pointerup", "keydown", "keyup"])
           window.addEventListener(nom, () => vider());""")(vider)
+
+
+class RejetJs(Exception):  # noqa: N818 - le nom dit ce que c'est : une promesse rejetée, pas une erreur de Python
+    """Une promesse JavaScript rejetée par une valeur qui n'est pas une erreur (``reject("…")``, ``reject(undefined)``,
+    une fonction), attendue depuis Python : l'``await`` lève celle-ci, qui nomme la valeur."""
+
+
+def _en_exception(valeur: object) -> BaseException:
+    if isinstance(valeur, BaseException):
+        return valeur
+    texte = repr(valeur)
+    return RejetJs(f"promesse rejetée par une valeur qui n'est pas une erreur : {type(valeur).__name__} "
+                   f"{texte if len(texte) <= 200 else texte[:200] + '…'}")
+
+
+def _rejets_tolerants(aide: Any) -> None:
+    """``aide`` est ``_pyodide._future_helper``, dont ``set_exception`` reçoit la valeur de rejet d'une promesse attendue
+    par Python. Une valeur qui n'est pas une erreur JS (convertie en ``str``, ``None``, fonction…) y levait « TypeError:
+    invalid exception object » : le Future ne finissait jamais, l'``await`` restait suspendu pour toujours, et l'erreur
+    partait en promesse rejetée sans nom ([L-80] SmartTeacher, Safari 27 à la sortie de la page ; reproduit sous node avec
+    ``Promise.reject("…")``). Elle devient un ``RejetJs`` : l'``await`` lève, son ``except`` la rattrape et la journalise.
+    ``get_future_resolvers`` relit ``set_exception`` dans son module à chaque appel : le remplacer suffit."""
+    origine = aide.set_exception
+    if getattr(origine, "_qtpy6", False):
+        return
+
+    def set_exception(fut, val):
+        return origine(fut, _en_exception(val))
+
+    set_exception._qtpy6 = True
+    aide.set_exception = set_exception
+
+
+def _exceptions_tolerantes() -> None:
+    """Les deux trous de Pyodide sur une valeur qui n'est pas une exception ([L-80] SmartTeacher) : le rejet d'une promesse
+    (``_rejets_tolerants``) et ``sys.excepthook`` (``traceback.print_exception``, qui levait à son tour sur une fonction en
+    valeur et un texte en trace : ``qtpy6.erreurs.tolerant``)."""
+    from .. import erreurs  # noqa: PLC0415
+
+    try:
+        from _pyodide import _future_helper  # noqa: PLC0415
+    except ImportError:  # navigateur simulé des tests (sys.platform forcé), ou un Pyodide qui l'aurait renommé
+        _future_helper = None
+    if _future_helper is not None:
+        _rejets_tolerants(_future_helper)
+    sys.excepthook = erreurs.tolerant(sys.excepthook)
 
 
 def importer(nom, signaler=None, periode=0.04):
