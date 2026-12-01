@@ -428,19 +428,23 @@ def doubler_qtcore(ns):
                 return True
             return False
 
-    garde = []
+    # UNE Garde pour toute la vie de l'application, posée et retirée, jamais recréée : la créer à chaque attente et la
+    # détruire après faisait des milliers de cycles de QObject depuis des rappels différés, seul code commun aux piles
+    # de deux morts de Pyodide chez des élèves (« function signature mismatch » 16/11, « memory access out of bounds »
+    # 27/11, SmartTeacher [L-6] [L-77] ; cause non prouvée).
+    garde = []  # [Garde] une fois créée ; [Garde, app] tant qu'elle est posée
 
     def garder(actif):
         app = QCoreApplication.instance()
         if actif:
-            if app is not None and not garde:
-                garde.append(Garde())
+            if app is not None and len(garde) < 2:
+                if not garde:
+                    garde.append(Garde())
                 app.installEventFilter(garde[0])
+                garde.append(app)
             return
-        if garde:
-            if app is not None:
-                app.removeEventFilter(garde[0])
-            garde.pop().deleteLater()  # pas dans un filtre en cours d'appel : à la boucle suivante
+        if len(garde) == 2:
+            garde.pop().removeEventFilter(garde[0])
         while retenus:
             objet = retenus.pop(0)
             if not mort(objet):

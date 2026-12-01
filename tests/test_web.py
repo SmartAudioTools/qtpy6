@@ -2405,3 +2405,34 @@ def test_rejet_d_une_promesse_par_une_valeur_qui_n_est_pas_une_erreur():
     fut = asyncio.new_event_loop().create_future()
     aide.set_exception(fut, erreur)
     assert fut.exception() is erreur
+
+
+def test_garde_unique_posee_et_retiree_des_milliers_de_fois():
+    # [L-77] (27/11/2026, « memory access out of bounds » dans garder ← _plus_tard) et [L-6] (16/11) : seul code commun
+    # aux deux piles, une Garde (QObject) créée et détruite à chaque attente, des milliers de fois. Une seule Garde
+    # désormais, posée et retirée ; elle retient les destructions différées posée, plus du tout retirée.
+    sortie = simule("""
+        from qtpy6.QtCore import QObject
+        app = QApplication.instance()
+        poses = []
+        installer = app.installEventFilter
+        app.installEventFilter = lambda f: (poses.append(f), installer(f))
+        for _ in range(5000):
+            bloquant._garde(True)
+            bloquant._garde(False)
+        print("gardes", len({id(f) for f in poses}), len(poses))
+        bloquant._garde(True)
+        a = QObject()
+        a.destroyed.connect(lambda: print("a détruit"))
+        a.deleteLater()
+        tourner()
+        print("retenu")
+        bloquant._garde(False)
+        tourner()
+        b = QObject()
+        b.destroyed.connect(lambda: print("b détruit"))
+        b.deleteLater()
+        tourner()
+        print("fin")
+    """)
+    assert sortie.splitlines() == ["gardes 1 5000", "retenu", "a détruit", "b détruit", "fin"]
