@@ -10,6 +10,9 @@ import os
 _synchro = {"etat": None, "attente": []}  # etat : None, "en cours" ou "encore" (une écriture est venue pendant la copie)
 _montes: set[str] = set()  # les dossiers montés par monter, dans IndexedDB ou sur le disque
 _natifs: set[str] = set()  # ceux d'entre eux qui sont un dossier du disque autorisé par l'utilisateur (``disque``)
+# Ce qui commence la ligne d'un refus dans la boîte noire (``_noter_refus``) : l'application qui envoie ses boîtes noires
+# le cherche pour envoyer aussi celle d'une visite au stockage refusé, sans gel ([L-76] SmartTeacher, W1163).
+SIGNE_DE_REFUS = "stockage refusé"
 
 
 def lire(cle):
@@ -50,7 +53,7 @@ def _noter_refus(cle: str, texte: str, erreur: BaseException) -> None:
         occupe = f"{n} clés, {tenu} caractères"
     except Exception as e:  # noqa: BLE001 - stockage interdit : même le lire lève
         occupe = f"illisible ({e})"
-    boite_noire.noter(f"stockage refusé pour « {cle[:120]} » ({len(texte)} caractères) : {erreur} ; "
+    boite_noire.noter(f"{SIGNE_DE_REFUS} pour « {cle[:120]} » ({len(texte)} caractères) : {erreur} ; "
                       f"déjà tenu : {occupe}")
 
 
