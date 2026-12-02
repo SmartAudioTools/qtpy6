@@ -426,6 +426,42 @@ def test_moteur_web_doublé_dans_le_navigateur():
     assert sortie == "qtpy6.web.moteur_web qtpy6.web.moteur_web True FixedFont False"  # js : à la première page
 
 
+def test_calque_perce_sous_les_widgets_poses_dessus(app):
+    """L'élément d'un calque (la vue PDF, la page web) est au-dessus du canevas de Qt : ``Calque._decoupe`` le perce
+    là où un widget posé au-dessus de lui le recouvre (frère venu après lui ou après un ancêtre, ``raise_``), pour que
+    ce widget se voie et se clique (SmartTeacher, W1174 : la maison et les triangles du diaporama, invisibles sur le
+    PDF dans le navigateur) ; rien pour un widget dessous, caché, ou hors du calque."""
+    from qtpy6.web.calque import Calque
+
+    class Essai(Calque):
+        def _synchroniser(self):  # sans navigateur : pas de js
+            pass
+
+    fenetre = QtWidgets.QWidget()
+    fenetre.resize(400, 300)
+    dessous = QtWidgets.QPushButton("dessous", fenetre)
+    dessous.setGeometry(10, 10, 30, 20)
+    boite = QtWidgets.QWidget(fenetre)
+    boite.setGeometry(0, 50, 400, 250)
+    calque = Essai(boite)
+    calque.setGeometry(0, 0, 400, 250)
+    fenetre.show()
+    assert calque._decoupe() == "", "rien dessus"
+    dessus = QtWidgets.QPushButton("dessus", fenetre)  # frère de l'ancêtre, venu après lui
+    dessus.setGeometry(8, 58, 36, 32)
+    cache = QtWidgets.QPushButton("caché", fenetre)
+    cache.setGeometry(100, 100, 30, 20)
+    dehors = QtWidgets.QPushButton("dehors", fenetre)
+    dehors.setGeometry(100, 10, 30, 20)  # au-dessus dans l'empilement, mais hors du calque
+    dessus.show(); dehors.show()
+    perce = 'path("M0 0h400v8h-400z M0 8h8v32h-8z M44 8h356v32h-356z M0 40h400v210h-400z")'  # le cadre moins le bouton « dessus », en rectangles disjoints
+    assert calque._decoupe() == perce
+    dessous.move(10, 60)
+    dessous.raise_()  # remonté : posé dessus à son tour
+    assert calque._decoupe() == perce, "dans le trou de « dessus » : un chevauchement ne rebouche rien"
+    fenetre.close()
+
+
 def test_pdf_selection_en_natif(app, tmp_path):
     """Le QPdfView de qtpy6 sélectionne au glisser et copie par Ctrl+C, même en partant de la marge (le point est
     accroché à la ligne la plus proche : QPdfDocument.getSelection ne sélectionne rien entre deux points hors texte)."""

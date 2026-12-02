@@ -534,9 +534,10 @@ class QWebEngineView(Calque):
             getattr(page, nom).connect(getattr(self, nom))
         self._synchroniser()
 
-    def _placer(self, x: float, y: float, largeur: int, hauteur: int, visible: bool) -> None:
+    def _placer(self, x: float, y: float, largeur: int, hauteur: int, visible: bool, decoupe: str) -> None:
         style = self.page()._cadre.style
         style.left, style.top, style.width, style.height = f"{x}px", f"{y}px", f"{largeur}px", f"{hauteur}px"
+        style.clipPath = decoupe
         style.display = "block" if visible else "none"
 
     # Ce que la vue délègue à sa page, comme QWebEngineView

@@ -457,7 +457,9 @@ postes visés ; (5) le temps de chargement à froid derrière le bandeau, avec l
   focus à la page (`blur`), ce qu'une surveillance d'épreuve compte comme une sortie ; un `<div>` non. Le `<div>` est
   au-dessus de Qt : il n'est montré que si le widget est visible, **activé** (un rideau posé par `setEnabled(False)` le
   cache sans code dédié) et qu'aucun menu ni boîte modale d'une autre fenêtre n'est ouvert — Qt les dessinerait dessous.
-  Sa place suit le widget à chaque événement de taille ou de visibilité, et toutes les 100 ms pour ce qu'aucun
+  Un widget posé AU-DESSUS du calque (frère venu après lui ou après un ancêtre, `raise_`) le perce : `clip-path`
+  (`Calque._decoupe`), le widget se voit et se clique comme en natif (SmartTeacher W1174 : la maison et les triangles du
+  diaporama, invisibles sur le PDF jusque-là). Sa place suit le widget à chaque événement de taille ou de visibilité, et toutes les 100 ms pour ce qu'aucun
   événement ne signale (un séparateur déplacé). Le chargement est asynchrone (`status() == Loading`, puis `Ready`).
   Ctrl+C et Ctrl+F sont ceux du navigateur tant que le `<div>` a le focus.
 - **La sélection en natif** : `QPdfDocument.getSelection(page, a, b)` ne rend rien si un point tombe hors d'un

@@ -458,10 +458,11 @@
       await this.lier(page, viewport, cadre, generation);
     }
 
-    // Le rectangle du widget, en pixels CSS de la page ; caché quand le widget ne doit pas se voir.
-    placer(x, y, largeur, hauteur, visible) {
+    // Le rectangle du widget, en pixels CSS de la page ; caché quand le widget ne doit pas se voir ; percé où un widget
+    // posé dessus le recouvre (``decoupe``, le clip-path de Calque._decoupe).
+    placer(x, y, largeur, hauteur, visible, decoupe) {
       Object.assign(this.div.style, { left: `${x}px`, top: `${y}px`, width: `${largeur}px`, height: `${hauteur}px`,
-                                      display: visible ? "" : "none" });
+                                      display: visible ? "" : "none", clipPath: decoupe });
     }
 
     detruire() {
