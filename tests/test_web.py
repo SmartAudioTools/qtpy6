@@ -2407,6 +2407,52 @@ def test_rejet_d_une_promesse_par_une_valeur_qui_n_est_pas_une_erreur():
     assert fut.exception() is erreur
 
 
+def test_rejet_par_une_non_erreur_ecrit_au_journal_meme_sous_un_except_muet(capsys):
+    """[L-80] SmartTeacher (W1179) : depuis W1098, le rejet ne passe plus par « unhandledrejection » ; un ``except`` muet
+    de l'application l'effaçait du journal. Il s'écrit au moment du rejet, avec l'``await`` qui l'attendait."""
+    import asyncio
+    import types
+
+    from qtpy6 import web
+
+    aide = types.SimpleNamespace(set_exception=lambda fut, val: fut.set_exception(val))
+    web._rejets_tolerants(aide)
+
+    async def promesse_de_la_page(fut):
+        return await fut
+
+    async def enregistrer_a_la_sortie(fut):
+        try:
+            await promesse_de_la_page(fut)
+        except Exception:  # noqa: BLE001, S110 - l'except muet d'une application
+            pass
+        return "fini"
+
+    async def scenario():
+        fut = asyncio.get_running_loop().create_future()
+        tache = asyncio.ensure_future(enregistrer_a_la_sortie(fut))
+        await asyncio.sleep(0)  # la tâche est suspendue sur fut, comme un await de promesse JS
+        aide.set_exception(fut, None)  # le rappel « rejeté » de Pyodide, appelé par la page
+        return await tache
+
+    assert asyncio.run(scenario()) == "fini"
+    sortie = capsys.readouterr().out
+    assert "promesse rejetée par une valeur qui n'est pas une erreur : NoneType None" in sortie
+    assert "attendue par test_web.py:" in sortie
+    assert "enregistrer_a_la_sortie → test_web.py:" in sortie and sortie.rstrip().endswith("promesse_de_la_page")
+
+    # le diagnostic qui lève ne bloque jamais le rejet : l'await se réveille quand même
+    casse = types.SimpleNamespace(get_loop=lambda: (_ for _ in ()).throw(RuntimeError("boucle")))
+    assert web._qui_attend(casse) == "aucune tâche (Future attendu hors d'une tâche)"
+    origine = web._qui_attend
+    web._qui_attend = lambda fut: 1 / 0
+    try:
+        assert asyncio.run(scenario()) == "fini"
+    finally:
+        web._qui_attend = origine
+    assert "attendue par inconnue (ZeroDivisionError)" in capsys.readouterr().out
+
+
 def test_garde_unique_posee_et_retiree_des_milliers_de_fois():
     # [L-77] (27/11/2026, « memory access out of bounds » dans garder ← _plus_tard) et [L-6] (16/11) : seul code commun
     # aux deux piles, une Garde (QObject) créée et détruite à chaque attente, des milliers de fois. Une seule Garde

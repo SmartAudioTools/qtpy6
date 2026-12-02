@@ -440,19 +440,51 @@ def _en_exception(valeur: object) -> BaseException:
                    f"{texte if len(texte) <= 200 else texte[:200] + '…'}")
 
 
+def _qui_attend(fut: Any) -> str:
+    """Les ``await`` de la tâche suspendue sur ``fut``, du plus extérieur au plus intérieur (``fichier:ligne fonction``,
+    séparés par « → ») : la chaîne ``cr_await`` des coroutines, que ``Task.get_stack`` ne suit pas."""
+    import asyncio  # noqa: PLC0415
+
+    try:
+        taches = asyncio.all_tasks(fut.get_loop())
+    except Exception:  # noqa: BLE001 - boucle fermée, Future sans boucle : le rejet s'écrit quand même
+        taches = set()
+    for tache in taches:
+        if getattr(tache, "_fut_waiter", None) is not fut:
+            continue
+        etapes, coro = [], tache.get_coro()
+        while coro is not None and len(etapes) < 30:
+            cadre = getattr(coro, "cr_frame", None) or getattr(coro, "gi_frame", None)
+            if cadre is not None:
+                etapes.append(f"{Path(cadre.f_code.co_filename).name}:{cadre.f_lineno} {cadre.f_code.co_name}")
+            coro = getattr(coro, "cr_await", None) or getattr(coro, "gi_yieldfrom", None)
+        return " → ".join(etapes) or tache.get_name()
+    return "aucune tâche (Future attendu hors d'une tâche)"
+
+
 def _rejets_tolerants(aide: Any) -> None:
     """``aide`` est ``_pyodide._future_helper``, dont ``set_exception`` reçoit la valeur de rejet d'une promesse attendue
     par Python. Une valeur qui n'est pas une erreur JS (convertie en ``str``, ``None``, fonction…) y levait « TypeError:
     invalid exception object » : le Future ne finissait jamais, l'``await`` restait suspendu pour toujours, et l'erreur
     partait en promesse rejetée sans nom ([L-80] SmartTeacher, Safari 27 à la sortie de la page ; reproduit sous node avec
-    ``Promise.reject("…")``). Elle devient un ``RejetJs`` : l'``await`` lève, son ``except`` la rattrape et la journalise.
+    ``Promise.reject("…")``). Elle devient un ``RejetJs`` : l'``await`` lève. Le rejet est écrit ICI, avec l'``await`` qui
+    l'attendait (``_qui_attend``) : il ne passe plus par « unhandledrejection », et un ``except`` muet de l'application
+    l'effaçait du journal, qui ne disait alors ni la promesse ni même le rejet (W1179) ; la ligne contient « promesse
+    rejetée », le signe qui fait déposer la boîte noire (SmartTeacher, ``pont_qt.SIGNES_DE_GEL``).
     ``get_future_resolvers`` relit ``set_exception`` dans son module à chaque appel : le remplacer suffit."""
     origine = aide.set_exception
     if getattr(origine, "_qtpy6", False):
         return
 
     def set_exception(fut, val):
-        return origine(fut, _en_exception(val))
+        if not isinstance(val, BaseException):
+            val = _en_exception(val)
+            try:
+                attente = _qui_attend(fut)
+            except Exception as erreur:  # noqa: BLE001 - le diagnostic ne doit jamais laisser le Future en suspens
+                attente = f"inconnue ({type(erreur).__name__})"
+            print(f"{val} ; attendue par {attente}")
+        return origine(fut, val)
 
     set_exception._qtpy6 = True
     aide.set_exception = set_exception
