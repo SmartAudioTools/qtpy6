@@ -86,7 +86,7 @@ def prechauffer(modules=()):
     la réserve après Pyodide, hors du chemin du ``start`` ; une roue qui n'a pas pu l'être reste chargée au premier
     import, comme sans réserve. Rappeler avec d'autres modules les ajoute à la réserve existante."""
     global _RESERVE
-    import js  # noqa: PLC0415
+    from pyodide.ffi import create_proxy  # noqa: PLC0415
 
     indexURL = _index_url()
     roues = _roues()
@@ -96,9 +96,21 @@ def prechauffer(modules=()):
         _RESERVE = None
     if _RESERVE is None:
         _RESERVE = (_nouveau_worker(), indexURL)
+        _RESERVE[0].onmessage = create_proxy(_reserve_morte(_RESERVE[0]))  # remplacé par celui du start qui le consomme
     elif not urls:
         return
     _RESERVE[0].postMessage(_objet({"prechauffer": {"indexURL": indexURL, "roues": urls}}))
+
+
+def _reserve_morte(worker):
+    """Le récepteur d'un worker de réserve : un Pyodide mort pendant son chargement (``on_fatal`` de travailleur.js :
+    ``{fin}`` ou ``{erreur}``, Worker fermé) quitte la réserve, et le prochain ``start`` repart à froid."""
+    def recevoir(evenement):
+        global _RESERVE
+        m = evenement.data.to_py()
+        if _RESERVE is not None and _RESERVE[0] is worker and ("fin" in m or "erreur" in m):
+            _RESERVE = None
+    return recevoir
 
 
 def _index_url():
@@ -247,7 +259,7 @@ class ProcessusWeb(QObject):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.worker, self.dossier_travail, self.environnement = None, None, {}
+        self.worker, self.dossier_travail, self.environnement, self._interruption = None, None, {}, None
         self.tampons, self.fusion = {"sortie": b"", "sortie_erreur": b""}, False
 
     def setProcessChannelMode(self, mode):
@@ -296,11 +308,15 @@ class ProcessusWeb(QObject):
         _psutil_web("inscrire", self._pid)
         self._recepteur = create_proxy(self._recevoir)
         self.worker.onmessage = self._recepteur
+        # Page isolée (COOP/COEP, sw.js ``isoler``) : un octet partagé où ``signaler`` écrit, que Pyodide lit à chaque
+        # bytecode (``setInterruptBuffer``) : SIGINT arrête aussi un calcul qui ne dort jamais
+        self._interruption = js.Uint8Array.new(js.SharedArrayBuffer.new(1)) if getattr(js, "crossOriginIsolated", False) \
+            else None
         zip_ = to_js(_zipper([a_zipper, cwd, tempfile.gettempdir()], REGLAGES.get("filtre"),
                              [os.path.join(web, f) for f in _FICHIERS_WORKER]))
         self.worker.postMessage(_objet({"lancer": {
             "indexURL": indexURL, "zip": zip_, "roues": _roues(), "env": self.environnement, "web": web,
-            "dossier": dossier, "argv": argv, "cwd": cwd}}), [zip_.buffer])
+            "dossier": dossier, "argv": argv, "cwd": cwd, "interruption": self._interruption}}), [zip_.buffer])
 
     def write(self, octets):
         if self.worker is not None:
@@ -313,10 +329,14 @@ class ProcessusWeb(QObject):
             self.worker.postMessage(_objet({"zmq": message}))
 
     def signaler(self, sig: int) -> None:
-        """Un signal qui ne termine pas le processus (SIGINT…) : le Worker le livre au gestionnaire Python au prochain
-        ``time.sleep`` (``preambule._doubler_sleep``). Un calcul qui ne dort jamais ne le voit pas : l'interrompre en plein
-        bytecode demande un SharedArrayBuffer partagé avec le Worker, donc une page isolée (COOP/COEP)."""
-        if self.worker is not None:
+        """Un signal qui ne termine pas le processus (SIGINT…), livré au gestionnaire Python du Worker : page isolée, par
+        l'octet partagé, au prochain bytecode, comme sur un bureau ; sinon au prochain ``time.sleep``
+        (``preambule._doubler_sleep``), et un calcul qui ne dort jamais ne le voit pas."""
+        if self.worker is None:
+            return
+        if self._interruption is not None:
+            self._interruption[0] = int(sig)
+        else:
             self.worker.postMessage(_objet({"signal": int(sig)}))
 
     def closeWriteChannel(self):
@@ -364,6 +384,10 @@ class ProcessusWeb(QObject):
         """Vrai une fois tué (``close``/``kill`` puis ``waitForFinished(1000)`` : arrêt du client LSP de Spyder) ; un
         Worker qui tourne encore ne s'attend pas ici, faux tout de suite, comme un délai dépassé."""
         return self.worker is None
+
+    def waitForStarted(self, _msecs: int = 30000) -> bool:
+        """Vrai dès que le Worker est lancé (``state()`` Running dès ``start``) : rien à attendre ; faux sans processus."""
+        return self.worker is not None
 
     def _mourir(self) -> None:
         self.worker.terminate()

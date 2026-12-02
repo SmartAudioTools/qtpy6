@@ -338,6 +338,11 @@ Du plus bloquant au moins bloquant. « Niveau » : mesuré / lu dans les sources
 11. **Interruption d'un calcul qui ne dort jamais.** Aujourd'hui : signal livré au prochain `time.sleep` (a4ee0c6).
     Pour un vrai arrêt : `setInterruptBuffer` sur SharedArrayBuffer (grep → 0). La page EST isolée depuis f02c16c
     (`sw.js`, `isoler`) : voir « Contradictions ». Niveau : lu.
+    **[FAIT, W564 + W1167, 02/12]** page isolée : octet partagé (`ProcessusWeb.signaler` → `setInterruptBuffer`) et
+    relais de SIGINT au fil qui a posé le gestionnaire (`preambule._doubler_signal`) ; mesuré Firefox : direct 1,8 s,
+    après un sleep 1,9 s. RESTE : un calcul dans une tâche asyncio exécutée PENDANT un `time.sleep` (pile suspendue
+    par JSPI) n'est interrompu qu'après sa boucle (8 s sur 8) ; à mesurer avec ipykernel (`essais/spyder/interruption.py`).
+    Note `2026-12-02 - Interruption en plein bytecode, page isolée (W564, W1167).md`. Niveau : mesuré.
 12. **Fermeture de l'application non mesurée jusqu'au bout** et `InvalidStateError` de superqt
     (`_throttler._set_future_result`) : zmq, « Le gel au démarrage », pistes 3 et 4. Essai : poser l'état de la sonde
     après `main.closing` dans `jalon7.py`. Niveau : mesuré partiellement.

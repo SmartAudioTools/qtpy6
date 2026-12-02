@@ -67,6 +67,48 @@ def _plus_tard(fonction: Callable[[], Any], delai_ms: int = 0) -> None:
     _boucle().call_later(delai_ms / 1000, fonction)
 
 
+_en_attente: list[int] = []  # SIGINT reçus hors du fil qui a posé le gestionnaire, livrés à son prochain time.sleep
+_cible: list[Any] = [None]  # le fil qui a posé le gestionnaire de SIGINT (None : le principal)
+
+
+def _fil_cible() -> bool:
+    import threading  # noqa: PLC0415 - celui de qtpy6 une fois installé
+
+    return threading.current_thread() is (_cible[0] or threading.main_thread())
+
+
+def _doubler_signal() -> None:
+    """Sur un bureau, un signal n'interrompt que le fil principal. Ici tous les fils (ceux d'ipykernel compris) tournent
+    sur le seul fil du Worker, et Pyodide (``setInterruptBuffer``) appelle le gestionnaire de SIGINT dans celui qui
+    exécute du bytecode à ce moment : souvent un fil d'ipykernel qui veille pendant que le programme dort (mesuré, 12/11 :
+    signal consommé, programme jamais interrompu). ``signal.signal(SIGINT, h)`` pose donc un relais : ``h`` dans le fil qui
+    l'a posé (ipykernel le pose dans celui de l'exécution), sinon le signal attend son prochain ``time.sleep``."""
+    import signal  # noqa: PLC0415
+
+    signal_, getsignal = signal.signal, signal.getsignal
+
+    def signal_double(sig: int, gestionnaire: Any) -> Any:
+        gestionnaire = getattr(gestionnaire, "__wrapped__", gestionnaire)
+        if sig != signal.SIGINT or not callable(gestionnaire):
+            return getattr(signal_(sig, gestionnaire), "__wrapped__", None) or getsignal(sig)
+        import threading  # noqa: PLC0415
+
+        _cible[0] = threading.current_thread()
+
+        def relais(s: int, cadre: Any) -> Any:
+            if _fil_cible():
+                return gestionnaire(s, cadre)
+            _en_attente.append(s)
+            return None
+
+        relais.__wrapped__ = gestionnaire
+        precedent = signal_(sig, relais)
+        return getattr(precedent, "__wrapped__", precedent)
+
+    signal.signal = signal_double
+    signal.getsignal = lambda sig: getattr(getsignal(sig), "__wrapped__", getsignal(sig))
+
+
 def _livrer_signaux() -> None:
     """Les signaux envoyés par la page (``Popen.send_signal`` : ``{signal: n}``, gardés dans ``self.signaux`` par
     travailleur.js) : le gestionnaire Python de chacun, appelé ici, dans la pile du programme. Celui de SIGINT, par défaut
@@ -74,6 +116,11 @@ def _livrer_signaux() -> None:
     import js  # noqa: PLC0415
     import signal  # noqa: PLC0415
 
+    while _en_attente and _fil_cible():
+        sig = _en_attente.pop(0)
+        gestionnaire = signal.getsignal(sig)
+        if callable(gestionnaire):
+            gestionnaire(sig, sys._getframe(1))
     signaux = getattr(js, "signaux", None)
     while signaux is not None and signaux.length:
         sig = int(signaux.shift())
@@ -172,5 +219,6 @@ def installer(dossier_web: str, boucle: asyncio.AbstractEventLoop | None = None)
     threading_web.partager_boucle(boucle)  # les boucles qu'ipykernel crée par fil
     _garde_vie(boucle)
     _doubler_sleep()
+    _doubler_signal()
     _completer_site()
     js.zmq_pret(create_proxy(recevoir_page))  # la page a pu écrire avant : travailleur.js vide ce qu'il a gardé

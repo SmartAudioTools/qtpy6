@@ -23,18 +23,7 @@ relancer plus tard »). Dépôt : `/DATA/Python/qtpy6` (git, HEAD 48883d3 à 19:
   `w<n>/en_cours_0024.diff`, vérifie `git status` sur tes fichiers, puis reprends au point RESTE. PAUSE CPU : <levée / tient>. »
   Les briefs citent la référence du Superviseur [015c36] : la mettre à jour (`sed` sur `briefs/`) si le Dock a redémarré.
 
-## W564 — item 11 (interruption par setInterruptBuffer) + waitForStarted (2 bis) + `_RESERVE` morte (+0,5 pt)
-
-- session_id : `3ba6f19e-6b78-4b88-9532-73bcba163713` ; brief `briefs/Worker_564.md` ; ETAT `w564/ETAT.md` ; budget 2,5 pts.
-- Fichiers à lui : `qtpy6/web/travailleur.py`, `qtpy6/web/js/travailleur.js`, `qtpy6/web/preambule.py`,
-  `qtpy6/web/sous_processus.py`, `tests/test_noyau_web.py`. Note : pas encore écrite (`notes/2026-11-12 - … (W564).md`).
-- Non commité (263 lignes, `w564/en_cours_0024.diff`) : waitForStarted codé (test rouge → vert), `_reserve_morte` +
-  `test_reserve_morte_n_est_pas_consommee` écrits NON lancés, sonde `interruption_brut.py` prête non lancée, traces
-  `W564DBG` dans `preambule.py` (2) et `interruption.py` (1) À RETIRER avant commit (celle de travailleur.py:325 cassait
-  3 tests de test_noyau_web en natif, signalée 19:32). Dans `js/travailleur.js`, ses lignes cohabitent avec l'on_fatal
-  commité par W568 (1f5d5cf) : rejouer le diff SUR 1f5d5cf.
-- RESTE : lancer la sonde interruption (3 cas), rouge→vert de `_reserve_morte`, retirer W564DBG, suite test_noyau_web
-  (40 avant), lignes TODO sous 11, 2 bis et 16, note, commit à chemins explicites, vu dans la page par le professeur.
+## W564 — FINI par W1167 le 02/12/2026 (note `2026-12-02 - Interruption en plein bytecode, page isolée (W564, W1167).md`)
 
 ## W565 — item 8 (Pyxel : clavier muet, cadre de focus, « rame »)
 

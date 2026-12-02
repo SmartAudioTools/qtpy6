@@ -10,8 +10,9 @@
 //           l'épargne ; roues : [url de .whl] installées ensuite, que le {lancer} ne chargera plus ; répétable),
 //           {lancer: {indexURL, zip, dossier, argv, cwd, roues, env, web}} (env : os.environ du programme ; web : le dossier
 //           qtpy6/web dépaqueté, d'où le préambule), {entree: texte} (stdin), {entree: null} (fin de fichier),
-//           {signal: n} (Popen.send_signal hors SIGKILL/SIGTERM : gardé dans self.signaux, que le préambule livre au
-//           prochain time.sleep) ;
+//           {signal: n} (Popen.send_signal hors SIGKILL/SIGTERM, page non isolée : gardé dans self.signaux, que le
+//           préambule livre au prochain time.sleep ; page isolée : lancer.interruption, Uint8Array sur SharedArrayBuffer
+//           donné à pyodide.setInterruptBuffer, où la page écrit le signal, lu à chaque bytecode) ;
 //           le zip porte ses chemins depuis la racine du système de fichiers, où il est dépaqueté ; roues :
 //           {module: url de .whl}, chacune chargée au premier import de son module (rien sinon : ni octets ni délai)
 //   émis :  {sortie} (stdout), {sortie_erreur} (stderr), {fin: code}, {erreur} (Pyodide injoignable, JSPI absent)
@@ -77,10 +78,11 @@ function charger(indexURL) {
     .then(p => garder(p, m => { postMessage({ sortie_erreur: "\n" + m + "\n" }); postMessage({ fin: 1 }); }));
 }
 
-async function lancer({ indexURL, zip, dossier, argv, cwd, roues, env, web }) {
+async function lancer({ indexURL, zip, dossier, argv, cwd, roues, env, web, interruption }) {
   const reserve = prechauffe?.indexURL === indexURL ? prechauffe : null;
   py = await (reserve ? reserve.py : charger(indexURL));  // un échec du préchauffage ressort ici, en {erreur}
   prechauffe = null;
+  if (interruption) py.setInterruptBuffer(interruption);
   if (reserve) roues = Object.fromEntries(Object.entries(roues || {}).filter(([, url]) => !reserve.roues.has(url)));
   const canal = cle => { const d = new TextDecoder(); return { write: o => { postMessage({ [cle]: d.decode(o, { stream: true }) }); return o.length; } }; };
   py.setStdout(canal("sortie")); py.setStderr(canal("sortie_erreur"));

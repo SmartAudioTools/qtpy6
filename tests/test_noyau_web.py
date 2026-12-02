@@ -251,6 +251,33 @@ def test_popen_sigint_signale_sans_tuer(popen, faux_js):
     assert p.returncode is None and not p._p.tue and faux_js.postes == [{"signal": 2}] and psutil_web.pid_exists(p.pid)
 
 
+def test_page_isolee_interrompt_en_plein_bytecode(faux_js, monkeypatch):
+    """Page isolée (COOP/COEP) : ``start`` donne au Worker un tampon partagé (``pyodide.setInterruptBuffer``) où
+    ``signaler`` écrit le signal ; Pyodide appelle son gestionnaire au prochain bytecode, même dans ``while True: pass``.
+    Rien n'est posté en plus : ``{signal}`` serait livré une seconde fois au prochain ``time.sleep``."""
+    js = sys.modules["js"]
+    # Retirés en fin de test, et les balayages de memoire_partagee (pyodide.code, absent hors navigateur) écartés : avec
+    # SharedArrayBuffer, ils croient la page isolée (W1139, 01/12/2026)
+    from qtpy6.web import memoire_partagee  # noqa: PLC0415
+    monkeypatch.setattr(memoire_partagee, "_balayages", lambda: None)
+    monkeypatch.setattr(js, "crossOriginIsolated", True, raising=False)
+    monkeypatch.setattr(js, "SharedArrayBuffer", types.SimpleNamespace(new=lambda n: bytearray(n)), raising=False)
+    monkeypatch.setattr(js, "Uint8Array", types.SimpleNamespace(new=lambda sab: sab), raising=False)
+    p = travailleur.ProcessusWeb()
+    p.start(sys.executable, ["-m", "json.tool"])
+    tampon = faux_js.postes[0]["lancer"]["interruption"]
+    p.signaler(2)
+    assert tampon == bytearray([2]) and len(faux_js.postes) == 1
+
+
+def test_page_non_isolee_signal_au_prochain_sleep(faux_js):
+    """Sans isolation, pas de SharedArrayBuffer : ``{signal}``, livré par ``time.sleep`` (a4ee0c6)."""
+    p = travailleur.ProcessusWeb()
+    p.start(sys.executable, ["-m", "json.tool"])
+    p.signaler(2)
+    assert faux_js.postes[0]["lancer"]["interruption"] is None and faux_js.postes[1:] == [{"signal": 2}]
+
+
 def test_popen_sorties_redirigees(popen):
     fichier = io.BytesIO()
     p = popen(CMD, stdout=fichier, stderr=subprocess.STDOUT)
@@ -336,6 +363,17 @@ def test_kill_puis_destruction_sans_finished_orphelin(faux_js, capfd):
     for _ in range(5):
         app.processEvents()
     assert "Signal source has been deleted" not in capfd.readouterr().err
+
+
+def test_reserve_morte_n_est_pas_consommee(faux_js, monkeypatch):
+    """Un Pyodide de réserve qui meurt (on_fatal de travailleur.js : ``{sortie_erreur}`` puis ``{fin: 1}``, Worker fermé)
+    quitte la réserve : le ``start`` suivant crée un Worker neuf au lieu de consommer le mort."""
+    monkeypatch.setattr(travailleur, "_RESERVE", None)
+    travailleur.prechauffer()
+    assert travailleur._RESERVE is not None
+    for m in ({"sortie_erreur": "\nPyodide mort\n"}, {"fin": 1}):
+        faux_js.onmessage(types.SimpleNamespace(data=types.SimpleNamespace(to_py=lambda m=m: m)))
+    assert travailleur._RESERVE is None
 
 
 def test_finished_code_et_exitstatus_comme_qprocess(faux_js):
@@ -447,6 +485,30 @@ except KeyboardInterrupt:
     assert sortie == "interrompu 0"
 
 
+def test_preambule_sigint_relaye_au_fil_qui_a_pose_le_gestionnaire():
+    """``setInterruptBuffer`` appelle le gestionnaire de SIGINT dans le fil qui exécute du bytecode, souvent un fil
+    d'ipykernel qui veille : le relais de ``_doubler_signal`` le garde pour le fil qui a posé le gestionnaire (celui de
+    l'exécution), qui le reçoit à son prochain ``time.sleep`` ; ``getsignal`` rend le gestionnaire, pas le relais."""
+    sortie = _sous_processus(ENTETE_WORKER + """
+pre.installer(WEB)
+import _signal, signal, threading
+recus = []
+def h(s, cadre):
+    recus.append(threading.current_thread().name)
+signal.signal(signal.SIGINT, h)
+relais = _signal.getsignal(signal.SIGINT)
+execution, pre._cible[0] = pre._cible[0], object()  # vu d'un autre fil (les fils de qtpy6 se relaient sur le seul fil)
+relais(2, None)
+time.sleep(0.01)  # pas le fil de l'exécution : le signal attend
+print(recus, signal.getsignal(signal.SIGINT) is h, relais is not h)
+pre._cible[0] = execution
+time.sleep(0.01)
+relais(2, None)
+print(recus)
+""")
+    assert sortie == "[] True True\n['MainThread', 'MainThread']"
+
+
 def test_preambule_recevoir_page():
     sortie = _sous_processus(ENTETE_WORKER + """
 pre.installer(WEB)
@@ -524,3 +586,14 @@ def test_page_installe_les_crochets_zmq_et_threading():
         print(recu)
     """)
     assert sortie == "True True True\n[{'op': 'x'}]"
+
+
+def test_wait_for_started_comme_qprocess(faux_js):
+    """``waitForStarted`` (greffon spyder_code_analysis, W563) : vrai dès que le Worker est lancé, comme ``state()``
+    Running ; faux avant ``start`` et après ``kill``."""
+    p = travailleur.ProcessusWeb()
+    assert p.waitForStarted() is False
+    p.start(sys.executable, ["-m", "json.tool"])
+    assert p.waitForStarted(1000) is True
+    p.kill()
+    assert p.waitForStarted() is False
