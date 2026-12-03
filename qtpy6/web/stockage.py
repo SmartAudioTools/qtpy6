@@ -95,7 +95,9 @@ _DURABLE_JS = r"""
     try { t = b.transaction("valeurs", mode, { durability: "strict" }); } catch (e) { base = null; throw e; }
     const r = faire(t.objectStore("valeurs"));
     t.oncomplete = () => ok(r.result);
-    t.onerror = t.onabort = () => ko(t.error);
+    // jamais ko(t.error) : null quand le navigateur interrompt la transaction (page quittée) et dans onerror, où
+    // l'erreur est celle de la requête, pas encore posée sur la transaction ; un rejet par null, c'est [L-80] de SmartTeacher
+    t.onerror = t.onabort = (e) => ko(e.target.error ?? new DOMException("transaction IndexedDB interrompue", "AbortError"));
   }));
   return {
     lire: (cle) => requete("readonly", (s) => s.get(cle)),
