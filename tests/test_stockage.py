@@ -69,3 +69,42 @@ def test_attendre_reprend_quand_tout_est_copie(pyodide, monkeypatch, capsys):
     pyodide[1][1]()
     assert repris == [True]
     assert "QuotaExceededError" in capsys.readouterr().out
+
+
+class _Promesse:
+    """Une promesse JS factice : le test décide quand elle se résout (``tenir``) ou échoue (``rompre``)."""
+
+    def __init__(self):
+        self.suites = []
+
+    def then(self, ok, ko):
+        self.suites.append((ok, ko))
+
+    def tenir(self, valeur):
+        for ok, _ in self.suites:
+            ok(valeur)
+
+    def rompre(self, erreur):
+        for _, ko in self.suites:
+            ko(erreur)
+
+
+def test_ecrire_durable_n_appelle_apres_que_sur_une_ecriture_relue_identique(pyodide, monkeypatch):
+    """``ecrire_durable`` ([L-76] SmartTeacher) : ``apres`` n'est appelé que quand IndexedDB a validé l'écriture et la
+    rend identique ; un refus va à la boîte noire, sans ``apres`` ; IndexedDB absent : False tout de suite."""
+    from qtpy6.web import boite_noire
+
+    promesses, notes, appeles = [], [], []
+    magasin = types.SimpleNamespace(ecrire=lambda cle, texte: promesses.append(_Promesse()) or promesses[-1])
+    monkeypatch.setattr(stockage, "_durable", [magasin])
+    monkeypatch.setattr(boite_noire, "noter", notes.append)
+    assert stockage.ecrire_durable("k", "v1", apres=lambda: appeles.append(1))
+    assert stockage.ecrire_durable("k", "v2", apres=lambda: appeles.append(2))
+    promesses[0].tenir(False)  # relue : v2 est passée entre-temps
+    promesses[1].rompre("QuotaExceededError")
+    assert appeles == [] and "QuotaExceededError" in notes[0] and stockage.SIGNE_DE_REFUS in notes[0]
+    assert stockage.ecrire_durable("k", "v3", apres=lambda: appeles.append(3))
+    promesses[2].tenir(True)
+    assert appeles == [3]
+    magasin.ecrire = lambda cle, texte: (_ for _ in ()).throw(RuntimeError("indexedDB absent"))
+    assert stockage.ecrire_durable("k", "v4") is False and "indexedDB absent" in notes[-1]

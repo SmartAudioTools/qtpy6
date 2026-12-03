@@ -63,6 +63,99 @@ def effacer(cle):
     js.localStorage.removeItem(cle)
 
 
+def cles() -> list[str]:
+    """Les clés de ``localStorage`` (celles de toute l'origine de la page) ; [] si le stockage est interdit."""
+    try:
+        import js  # noqa: PLC0415
+
+        return [str(js.localStorage.key(i)) for i in range(js.localStorage.length)]
+    except Exception:  # noqa: BLE001 - SecurityError : stockage interdit ; hors navigateur, pas de ``js``
+        return []
+
+
+# Le magasin durable : des textes sous des clés, comme ``localStorage``, mais dans IndexedDB (base ``qtpy6-valeurs``),
+# sans les 5 M caractères par origine de ``localStorage`` ([L-76] SmartTeacher : une copie « Réviser » de 2,2 M
+# caractères, refusée au 2e essai). Une clé par écriture (``put``) : deux onglets de la même origine ne s'effacent rien,
+# au contraire d'un dossier IDBFS (``monter``), dont chaque recopie remplace la base par le dossier de SON onglet.
+# Asynchrone : ``ecrire_durable`` rend la main tout de suite, ``lire_durable`` s'attend (coroutine).
+_DURABLE_JS = r"""
+(() => {
+  let base = null;
+  const ouvrir = () => base ??= new Promise((ok, ko) => {
+    const r = indexedDB.open("qtpy6-valeurs", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("valeurs");
+    r.onsuccess = () => {  // fermée par le navigateur (données du site effacées, autre version) : rouverte au besoin
+      r.result.onclose = r.result.onversionchange = () => { r.result.close(); base = null; };
+      ok(r.result);
+    };
+    r.onerror = () => ko(r.error);
+  }).catch((e) => { base = null; throw e; });
+  const requete = (mode, faire) => ouvrir().then((b) => new Promise((ok, ko) => {
+    let t;
+    try { t = b.transaction("valeurs", mode, { durability: "strict" }); } catch (e) { base = null; throw e; }
+    const r = faire(t.objectStore("valeurs"));
+    t.oncomplete = () => ok(r.result);
+    t.onerror = t.onabort = () => ko(t.error);
+  }));
+  return {
+    lire: (cle) => requete("readonly", (s) => s.get(cle)),
+    // relue après l'écriture validée : vrai si la base tient exactement ce texte (pas d'écriture plus récente entre-temps)
+    // sans IndexedDB (refusé, mode privé de certains navigateurs) : levée tout de suite, ``ecrire_durable`` rend False
+    ecrire: (cle, texte) => { if (!globalThis.indexedDB) throw new Error("IndexedDB absent"); return requete("readwrite", (s) => s.put(texte, cle))
+      .then(() => requete("readonly", (s) => s.get(cle))).then((relu) => relu === texte); },
+  };
+})()
+"""
+_durable: list = []  # [l'objet de _DURABLE_JS], créé au premier usage
+
+
+def _magasin():
+    if not _durable:
+        from pyodide.code import run_js  # noqa: PLC0415
+
+        _durable.append(run_js(_DURABLE_JS))
+    return _durable[0]
+
+
+def ecrire_durable(cle: str, texte: str, apres=None) -> bool:
+    """Range ``texte`` sous ``cle`` dans IndexedDB, sans attendre. ``apres`` : appelé sans argument quand l'écriture est
+    validée (``durability: "strict"`` : sur le disque) et que la base, relue, tient exactement ``texte`` ; jamais sur un
+    refus, ni quand une écriture plus récente de la même clé est passée entre-temps (la sienne l'appellera). Un refus va
+    dans la boîte noire (``SIGNE_DE_REFUS``, avec l'erreur du navigateur). False si IndexedDB manque dès l'appel."""
+    from pyodide.ffi import create_once_callable  # noqa: PLC0415
+
+    def fini(identique):
+        if identique and apres is not None:
+            apres()
+
+    try:
+        promesse = _magasin().ecrire(cle, texte)
+    except Exception as erreur:  # noqa: BLE001 - pas d'IndexedDB (navigation privée de certains navigateurs)
+        _noter_durable(cle, texte, erreur)
+        return False
+    promesse.then(create_once_callable(fini), create_once_callable(lambda e=None: _noter_durable(cle, texte, e)))
+    return True
+
+
+async def lire_durable(cle: str) -> str | None:
+    """Le texte rangé sous ``cle`` par ``ecrire_durable``, ou None (absent, ou IndexedDB refusé : noté)."""
+    try:
+        texte = await _magasin().lire(cle)
+    except Exception as erreur:  # noqa: BLE001
+        _noter_durable(cle, "", erreur)
+        return None
+    return texte if isinstance(texte, str) else None
+
+
+def _noter_durable(cle: str, texte: str, erreur) -> None:
+    from . import boite_noire  # noqa: PLC0415
+
+    try:
+        boite_noire.noter(f"{SIGNE_DE_REFUS} (IndexedDB) pour « {cle[:120]} » ({len(texte)} caractères) : {erreur}")
+    except Exception:  # noqa: BLE001, S110 - noter ne doit jamais faire échouer l'écriture
+        pass
+
+
 def telecharger(nom, contenu, mime="application/octet-stream", lien=None):
     """Offre ``contenu`` (str ou bytes) au téléchargement sous le nom ``nom``. Sans ``lien``, le téléchargement part tout
     de suite ; avec un élément ``<a>`` de la page, celui-ci reçoit le fichier (href, download) et devient visible : c'est
