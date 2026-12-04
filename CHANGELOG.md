@@ -2,6 +2,11 @@
 
 ## Non publié
 
+- La doublure `QPropertyAnimation` suit ses changements d'état par la virtuelle `updateState`, et non plus par un slot
+  Python branché sur son propre `stateChanged`. Qt émet ce signal même quand le ramasse-miettes a déjà libéré l'objet
+  Python (une cible détruite arrête l'animation en marche) : « Slot 'QPropertyAnimation::' not found. », 1 passe sur
+  4 du test de verifier_ambigus de SmartTeacher ([SVP-22], 04/12/2026). Le navigateur appelle la virtuelle sans
+  report, ce que le slot n'était pas (flèches figées du 03/10/2026).
 - La boîte noire coupe un message trop long en son milieu, et non plus à sa fin, au-delà de 1 000 caractères au lieu de
   300 : la cause d'une erreur suit souvent un long chemin, et elle se perdait (80 lignes « Error: chemin refusé » sans
   leur fin dans les boîtes des élèves du 23/11/2026, W968 SmartTeacher).

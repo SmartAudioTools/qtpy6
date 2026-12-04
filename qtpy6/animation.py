@@ -35,7 +35,6 @@ def doubler(ns):
             super().__init__(*args, **kwargs)
             self._fenetre = None  # celle dont les images mènent l'animation, de start() à la fin
             self._t0 = 0.0
-            self.stateChanged.connect(self._etat)
 
         def start(self, *args):
             super().start(*args)
@@ -80,10 +79,15 @@ def doubler(ns):
             self._lacher()
             super().stop()
 
-        def _etat(self, nouveau, ancien):
-            # arrêté ou repris autrement (cible détruite, setCurrentTime au bout…). L'état RÉEL, pas celui du signal : dans
-            # le navigateur, ce slot est reporté (qtpy6.web.bloquant), et le « Running » de start() arrivait une fois la
-            # pause intérieure posée, lâchant la fenêtre : l'animation restait figée (flèches de SmartTeacher, 03/10/2026)
+        def updateState(self, nouveau, ancien):
+            # arrêté ou repris autrement (cible détruite, setCurrentTime au bout…) : la virtuelle de Qt, appelée à chaque
+            # changement d'état, jamais un slot branché sur son propre ``stateChanged``. Un tel slot partait de Qt même
+            # quand le ramasse-miettes avait déjà libéré l'objet Python, la cible détruite arrêtant l'animation : « Slot
+            # 'QPropertyAnimation::' not found. » (test de verifier_ambigus de SmartTeacher, [SVP-22], 04/12/2026), et
+            # le navigateur le reportait (qtpy6.web.bloquant) : le « Running » de start() arrivait une fois la pause
+            # intérieure posée, lâchant la fenêtre (flèches de SmartTeacher figées, 03/10/2026). Ici, l'objet Python
+            # parti, shiboken appelle celle de Qt seule. L'état RÉEL décide, la pause intérieure passant aussi par ici.
+            super().updateState(nouveau, ancien)
             if super().state() != Etat.Paused:
                 self._lacher()
 

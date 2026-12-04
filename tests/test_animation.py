@@ -109,3 +109,18 @@ def test_sans_fenetre_ou_sans_par_image_qt_mene(app, montre, par_image):
     assert a.state() == Etat.Running and a._fenetre is None
     attendre(a, app)
     assert barre.value() == 880
+
+
+def test_aucun_slot_python_sur_ses_propres_signaux(app, montre):
+    # Qt émet stateChanged même quand le ramasse-miettes a déjà libéré l'objet Python (cible détruite en marche) : un
+    # slot branché par la doublure sur elle-même devient « Slot 'QPropertyAnimation::' not found. » ([SVP-22] de
+    # SmartTeacher, 04/12/2026). La doublure passe par la virtuelle updateState, qui n'ajoute aucune méthode au métaobjet
+    a = animation(QtWidgets.QScrollBar(), "value", 60)
+    meta = a.metaObject()
+    assert meta.methodCount() == type(a).__bases__[0].staticMetaObject.methodCount()  # celles de la classe Qt seules
+    barre = barre_visible(montre)
+    a = animation(barre, "value", 60)
+    a.start()
+    assert a._fenetre is not None
+    attendre(a, app)
+    assert a._fenetre is None  # la virtuelle lâche bien la fenêtre à l'arrêt
