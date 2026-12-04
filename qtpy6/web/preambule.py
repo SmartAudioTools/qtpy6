@@ -183,6 +183,57 @@ def _garde_vie(boucle: asyncio.AbstractEventLoop) -> None:
     boucle.run_forever, boucle.stop = run_forever, stop
 
 
+RLIMIT_AS, RLIMIT_NOFILE, RLIM_INFINITY = 9, 7, -1  # les numéros de Linux
+
+
+def _doubler_resource() -> None:
+    """``resource`` (absent de Pyodide) : ``setrlimit(RLIMIT_AS, …)`` borne le tas du Worker comme l'espace d'adressage
+    d'un processus du bureau, par le plafond de ``travailleur.js`` (``qtpy6_plafond``, que ``Memory.grow`` respecte) ;
+    au-delà, ``MemoryError``. Sans lui, la limite était omise : le Worker grandissait sans borne (≈ 570 Mo
+    en 10 s pour la boucle de SmartTeacher [L-79], sous Chromium). RLIMIT_NOFILE se lit (1024), comme la
+    doublure de ``socket_web`` ; une autre ressource va au ``resource`` de l'interpréteur s'il en a un (getrusage…),
+    sinon lève ValueError, comme un numéro inconnu sur le bureau."""
+    import importlib  # noqa: PLC0415
+
+    import js  # noqa: PLC0415
+    try:
+        reel: Any = importlib.import_module("resource")
+    except ImportError:
+        reel = None
+    limites = {RLIMIT_AS: (RLIM_INFINITY, RLIM_INFINITY), RLIMIT_NOFILE: (1024, 1024)}
+
+    def getrlimit(ressource: int) -> tuple[int, int]:
+        if ressource in limites:
+            return limites[ressource]
+        if reel is None:
+            raise ValueError("invalid resource specified")
+        return reel.getrlimit(ressource)
+
+    def setrlimit(ressource: int, valeurs: tuple[int, int]) -> None:
+        if ressource not in limites:
+            if reel is None:
+                raise ValueError("invalid resource specified")
+            reel.setrlimit(ressource, valeurs)
+            return
+        douce, dure = valeurs
+        if dure != RLIM_INFINITY and (douce == RLIM_INFINITY or douce > dure):
+            raise ValueError("current limit exceeds maximum limit")
+        ancienne = limites[ressource][1]
+        if ancienne != RLIM_INFINITY and (dure == RLIM_INFINITY or dure > ancienne):
+            raise ValueError("not allowed to raise maximum limit")
+        limites[ressource] = (douce, dure)
+        if ressource == RLIMIT_AS:
+            js.qtpy6_plafond = float("inf") if douce == RLIM_INFINITY else douce
+
+    module = types.ModuleType("resource")
+    if reel is not None:
+        module.__dict__.update({k: v for k, v in vars(reel).items() if not k.startswith("__")})
+    module.error = OSError
+    module.RLIMIT_AS, module.RLIMIT_NOFILE, module.RLIM_INFINITY = RLIMIT_AS, RLIMIT_NOFILE, RLIM_INFINITY
+    module.getrlimit, module.setrlimit = getrlimit, setrlimit
+    sys.modules["resource"] = module
+
+
 def _completer_site() -> None:
     """CPython rend ``None`` pour ``site.getuserbase()`` et ``getusersitepackages()`` sous emscripten (pas de dossier
     personnel), là où toute autre plateforme rend un chemin : spyder_kernels (``create_pathlist``) le range parmi les
@@ -220,5 +271,6 @@ def installer(dossier_web: str, boucle: asyncio.AbstractEventLoop | None = None)
     _garde_vie(boucle)
     _doubler_sleep()
     _doubler_signal()
+    _doubler_resource()
     _completer_site()
     js.zmq_pret(create_proxy(recevoir_page))  # la page a pu écrire avant : travailleur.js vide ce qu'il a gardé

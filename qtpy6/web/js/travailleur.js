@@ -17,6 +17,16 @@
 //           {module: url de .whl}, chacune chargée au premier import de son module (rien sinon : ni octets ni délai)
 //   émis :  {sortie} (stdout), {sortie_erreur} (stderr), {fin: code}, {erreur} (Pyodide injoignable, JSPI absent)
 globalThis.window ??= globalThis;  // AVANT loadPyodide : SDL (pyxel_web.py) fige window/document au chargement
+// RLIMIT_AS (``resource`` doublé par preambule.py) : WebAssembly n'a pas d'espace d'adressage à borner, mais le tas de
+// Pyodide ne grandit que par Memory.grow ; refusé au-delà du plafond, malloc rend NULL et Python lève MemoryError, comme
+// sous la limite du bureau. Sans plafond, le worker grandissait sans borne (≈ 570 Mo en 10 s pour la boucle de [L-79]
+// sous Chromium, SmartTeacher). Le worker n'héberge que ce Pyodide : le prototype est le sien.
+self.qtpy6_plafond = Infinity;  // octets
+const grandir = WebAssembly.Memory.prototype.grow;
+WebAssembly.Memory.prototype.grow = function (pages) {
+  if (this.buffer.byteLength + pages * 65536 > self.qtpy6_plafond) throw new RangeError("plafond de mémoire (RLIMIT_AS)");
+  return grandir.call(this, pages);
+};
 let py, module, appeler, courant = 0, file = Promise.resolve();  // courant : le numéro de l'appel en cours, 0 hors de tout appel (l'import du module)
 let prechauffe = null;  // {indexURL, py: Promise, roues: Set} : le Pyodide lancé par {prechauffer}, qu'un {lancer} du même
                         // indexURL reprend, et les URL des roues qui y sont installées

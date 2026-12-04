@@ -597,3 +597,37 @@ def test_wait_for_started_comme_qprocess(faux_js):
     assert p.waitForStarted(1000) is True
     p.kill()
     assert p.waitForStarted() is False
+
+
+# --- 7. RLIMIT_AS : le tas du Worker borné, MemoryError comme au bureau (SmartTeacher [L-79]) ------------------------
+
+def test_plafond_du_tas_refuse_memory_grow_au_dela():
+    """Sans plafond, une boucle d'allocation dans le Worker gonfle le processus de rendu jusqu'à ce que le navigateur tue
+    la page ; ``Memory.grow`` refusé au-delà de ``qtpy6_plafond`` fait échouer malloc, d'où MemoryError."""
+    import json  # noqa: PLC0415
+    import shutil  # noqa: PLC0415
+
+    if shutil.which("node") is None:
+        pytest.skip("node absent")
+    js = RACINE / "qtpy6" / "web" / "js" / "travailleur.js"
+    r = subprocess.run(["node", str(Path(__file__).parent / "plafond_harnais.mjs"), js.as_uri()], capture_output=True,
+                       text=True, timeout=60, check=True)
+    assert json.loads(r.stdout.strip().splitlines()[-1]) == {"sans": "ok", "sous": "ok", "au_dela": "RangeError",
+                                                              "taille": 4, "leve": "ok"}
+
+
+def test_preambule_resource_rlimit_as_pose_le_plafond():
+    sortie = _sous_processus(ENTETE_WORKER + """
+js.qtpy6_plafond = float("inf")
+pre.installer(WEB)
+import resource
+print(resource.getrlimit(resource.RLIMIT_AS) == (resource.RLIM_INFINITY,) * 2, js.qtpy6_plafond)
+resource.setrlimit(resource.RLIMIT_AS, (1 << 30, 1 << 30))
+print(js.qtpy6_plafond, resource.getrlimit(resource.RLIMIT_AS))
+try:
+    resource.setrlimit(resource.RLIMIT_AS, (resource.RLIM_INFINITY,) * 2)
+except ValueError:
+    print("pas de hausse")
+print(resource.getrlimit(resource.RLIMIT_NOFILE)[0] > 0, hasattr(resource, "getrusage"))
+""")
+    assert sortie.splitlines() == ["True inf", f"{1 << 30} ({1 << 30}, {1 << 30})", "pas de hausse", "True True"]
