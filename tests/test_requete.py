@@ -16,6 +16,7 @@ class _Echo(BaseHTTPRequestHandler):
         corps = self.rfile.read(int(self.headers["Content-Length"]))
         reponse = self.headers["X-Essai"].encode() + b"|" + corps
         self.send_response(201)
+        self.send_header("X-Retour", "r1")
         self.send_header("Content-Length", str(len(reponse)))
         self.end_headers()
         self.wfile.write(reponse)
@@ -58,3 +59,11 @@ def test_hote_injoignable_rend_none(app):
 
     statut, octets = requete.executer(principal())
     assert statut is None and octets == b""
+
+
+def test_avec_entetes_rend_ceux_de_la_reponse(app, serveur):
+    async def principal():
+        return await requete.demander(serveur, "POST", {"X-Essai": "a1"}, b"", avec_entetes=True)
+
+    statut, octets, entetes = requete.executer(principal())
+    assert (statut, octets, entetes["x-retour"]) == (201, b"a1|", "r1")

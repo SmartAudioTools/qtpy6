@@ -23,9 +23,10 @@ _gestionnaire: list = []  # [QNetworkAccessManager], créé au premier appel (ap
 
 
 async def demander(url: str, methode: str = "GET", entetes: dict[str, str] | None = None,
-                   corps: bytes | None = None, delai: int = 60_000) -> tuple[int | None, bytes]:
+                   corps: bytes | None = None, delai: int = 60_000, avec_entetes: bool = False) -> tuple:
     """Envoie la requête et rend ``(statut HTTP, octets du corps)`` à son retour. ``delai`` (ms) : un transfert
-    qui ne bouge plus depuis ce délai est abandonné (``setTransferTimeout``) et rend ``(None, b"")``, comme un hôte injoignable."""
+    qui ne bouge plus depuis ce délai est abandonné (``setTransferTimeout``) et rend ``(None, b"")``, comme un hôte injoignable. ``avec_entetes`` : rend aussi les en-têtes de la réponse,
+    ``(statut, octets, {nom en minuscules: valeur})`` ({} sans réponse)."""
     if not _gestionnaire:
         _gestionnaire.append(_reseau.QNetworkAccessManager())
     demande = _reseau.QNetworkRequest(QUrl(url))
@@ -38,9 +39,12 @@ async def demander(url: str, methode: str = "GET", entetes: dict[str, str] | Non
     def fini() -> None:
         statut = reponse.attribute(_reseau.QNetworkRequest.Attribute.HttpStatusCodeAttribute)
         octets = bytes(reponse.readAll().data())
+        entetes = {bytes(n.data()).decode("latin-1").lower(): bytes(v.data()).decode("utf-8", "replace")
+                   for n, v in reponse.rawHeaderPairs()} if statut is not None else {}
         reponse.deleteLater()
+        rendu = (int(statut), octets) if statut is not None else (None, b"")
         if not futur.done():
-            futur.set_result((int(statut) if statut is not None else None, octets if statut is not None else b""))
+            futur.set_result((*rendu, entetes) if avec_entetes else rendu)
 
     reponse.finished.connect(fini)
     return await futur
