@@ -45,6 +45,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -64,9 +65,14 @@ def main(argv=None):
     a.add_argument("--glisser", help="X1,Y1,X2,Y2, ou page (window.glisser) : un glissé souris une fois l'état atteint")
     a.add_argument("--sans-jspi", action="store_true", help="Firefox sans WebAssembly.Suspending : un navigateur trop ancien")
     a.add_argument("--pilote", action="store_true", help="les clics et frappes réels que la page demande (window.etat)")
+    a.add_argument("--coupure", action="store_true",
+                   help="avec --chromium et --pilote : tout le réseau du navigateur par un relais que les gestes "
+                        "« couper » et « retablir » de la page ferment et rouvrent")
     o = a.parse_args(argv)
     if o.chromium and (o.zoom or o.tactile or o.visible or o.sans_jspi):
         a.error("--chromium : ni --zoom, ni --tactile, ni --visible, ni --sans-jspi")
+    if o.coupure and not (o.chromium and o.pilote):
+        a.error("--coupure : avec --chromium et --pilote")
 
     chemin, _, requete = o.page.partition("?")
     racine = Path(o.racine).resolve() if o.racine else Path(chemin).resolve().parent
@@ -85,7 +91,8 @@ def main(argv=None):
 
     url = f"http://127.0.0.1:{serveur.server_port}/{relatif}{'?' + requete if requete else ''}"
     largeur, hauteur = o.taille.split("x")
-    navigateur = Blink(url, int(largeur), int(hauteur)) if o.chromium else firefox(o, largeur, hauteur, url)
+    navigateur = (Blink(url, int(largeur), int(hauteur), Coupure() if o.coupure else None) if o.chromium
+                  else firefox(o, largeur, hauteur, url))
     attendu = o.etat
     try:
         debut = time.time()
@@ -236,7 +243,136 @@ def recharger(navigateur):
     return False
 
 
-GESTES = {"cliquer": cliquer, "taper": taper, "raccourci": raccourci, "glisser": glisse, "fichier": fichier, "recharger": recharger}
+def couper(navigateur):
+    """Le réseau coupé (``--coupure``) : plus aucune requête du navigateur n'aboutit, ni de la page, ni de son service
+    worker, ni de ses workers, ni vers le serveur local de la sonde."""
+    navigateur.coupure.couper()
+
+
+def retablir(navigateur):
+    """Le réseau revenu (``--coupure``)."""
+    navigateur.coupure.retablir()
+
+
+GESTES = {"cliquer": cliquer, "taper": taper, "raccourci": raccourci, "glisser": glisse, "fichier": fichier, "recharger": recharger,
+          "couper": couper, "retablir": retablir}
+
+
+class Coupure:
+    """Un relais HTTP local par lequel passe TOUT le réseau du navigateur (``--proxy-server`` de Chromium, boucle locale
+    comprise) : couper ferme ses connexions ouvertes et refuse les suivantes. Couper au niveau du navigateur et non par
+    l'émulation DevTools d'une cible : celle-ci ne s'applique qu'à la page, pas au service worker ni aux workers, qui
+    continuaient de joindre le réseau. Relaie vers le mandataire de l'environnement (``HTTPS_PROXY``, un bac à sable) s'il
+    y en a un, sauf pour la boucle locale."""
+
+    def __init__(self):
+        self.coupee = False
+        self.ouvertes = set()
+        self.verrou = threading.Lock()
+        mandataire = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy")
+        self.amont = urllib.parse.urlsplit(mandataire) if mandataire else None
+        self.serveur = socket.create_server(("127.0.0.1", 0))
+        self.port = self.serveur.getsockname()[1]
+        threading.Thread(target=self._accepter, daemon=True).start()
+
+    def couper(self):
+        with self.verrou:
+            self.coupee = True
+            for s in list(self.ouvertes):
+                self._fermer(s)
+
+    def retablir(self):
+        self.coupee = False
+
+    def _fermer(self, s):
+        self.ouvertes.discard(s)
+        try:
+            s.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        s.close()
+
+    def _accepter(self):
+        while True:
+            client, _ = self.serveur.accept()
+            with self.verrou:
+                if self.coupee:
+                    self._fermer(client)
+                    continue
+                self.ouvertes.add(client)
+            threading.Thread(target=self._relayer, args=(client,), daemon=True).start()
+
+    def _relayer(self, client):
+        try:
+            tete = b""
+            while b"\r\n\r\n" not in tete:
+                bloc = client.recv(65536)
+                if not bloc:
+                    raise ConnectionError
+                tete += bloc
+            ligne = tete.split(b"\r\n", 1)[0].decode("latin-1")
+            methode, cible, _ = ligne.split(" ", 2)
+            if methode == "CONNECT":
+                hote, _, port = cible.rpartition(":")
+                distant = self._ouvrir(hote, int(port), tunnel=True)
+                client.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                reste = tete.split(b"\r\n\r\n", 1)[1]
+            else:
+                url = urllib.parse.urlsplit(cible)
+                local = url.hostname in ("127.0.0.1", "localhost")
+                distant = self._ouvrir(url.hostname, url.port or 80, tunnel=False)
+                # une requête par connexion : seule la première ligne de requête est réécrite ci-dessous
+                entete, corps = tete.split(b"\r\n\r\n", 1)
+                lignes = [l for l in entete.split(b"\r\n") if not l.lower().startswith((b"connection:", b"proxy-connection:"))]
+                tete = b"\r\n".join(lignes + [b"Connection: close"]) + b"\r\n\r\n" + corps
+                if local or not self.amont:  # le serveur lui-même : la ligne de requête en chemin seul
+                    chemin = (url.path or "/") + ("?" + url.query if url.query else "")
+                    tete = tete.replace(cible.encode("latin-1"), chemin.encode("latin-1"), 1)
+                elif self.amont.username:
+                    tete = tete.replace(b"\r\n", b"\r\n" + self._autorisation(), 1)
+                reste = tete
+            with self.verrou:
+                if self.coupee:
+                    raise ConnectionError
+                self.ouvertes.add(distant)
+            if reste:
+                distant.sendall(reste)
+            threading.Thread(target=self._pomper, args=(distant, client), daemon=True).start()
+            self._pomper(client, distant)
+        except (OSError, ValueError, ConnectionError):
+            with self.verrou:
+                self._fermer(client)
+
+    def _autorisation(self):
+        jeton = base64.b64encode(f"{urllib.parse.unquote(self.amont.username)}:{urllib.parse.unquote(self.amont.password or '')}".encode())
+        return b"Proxy-Authorization: Basic " + jeton + b"\r\n"
+
+    def _ouvrir(self, hote, port, tunnel):
+        if hote in ("127.0.0.1", "localhost") or not self.amont:
+            return socket.create_connection((hote, port), timeout=30)
+        s = socket.create_connection((self.amont.hostname, self.amont.port), timeout=30)
+        if tunnel:
+            s.sendall(f"CONNECT {hote}:{port} HTTP/1.1\r\nHost: {hote}:{port}\r\n".encode() + (self._autorisation() if self.amont.username else b"") + b"\r\n")
+            reponse = b""
+            while b"\r\n\r\n" not in reponse:
+                bloc = s.recv(4096)
+                if not bloc:
+                    raise ConnectionError
+                reponse += bloc
+            if b" 200" not in reponse.split(b"\r\n", 1)[0]:
+                raise ConnectionError
+        return s
+
+    def _pomper(self, de, vers):
+        try:
+            de.settimeout(None)
+            while bloc := de.recv(65536):
+                vers.sendall(bloc)
+        except OSError:
+            pass
+        with self.verrou:
+            self._fermer(de)
+            self._fermer(vers)
 
 
 def repeint(navigateur):
@@ -325,8 +461,11 @@ class Blink:
     """La page dans QtWebEngine hors écran, pilotée par le protocole DevTools : les trois méthodes de Selenium dont la
     sonde se sert (execute_script, save_screenshot, quit), plus `cdp` pour le reste."""
 
-    def __init__(self, url, largeur, hauteur):
+    def __init__(self, url, largeur, hauteur, coupure=None):
         import websocket  # noqa: PLC0415 - websocket-client, la dépendance de Selenium
+
+        self.coupure = coupure
+        relais = (f" --proxy-server=http://127.0.0.1:{coupure.port} --proxy-bypass-list=<-loopback>" if coupure else "")
 
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
@@ -336,7 +475,7 @@ class Blink:
                    # le zygote et le processus GPU veulent des sockets ; WebGL en rendu logiciel (SwiftShader) dans le
                    # processus : avec --disable-gpu, pas de contexte WebGL, Quick/Graphs/Quick3D rendaient vide (11/10/2026)
                    QTWEBENGINE_CHROMIUM_FLAGS="--no-zygote --in-process-gpu --ignore-gpu-blocklist --use-gl=angle "
-                                              "--use-angle=swiftshader --enable-unsafe-swiftshader",
+                                              "--use-angle=swiftshader --enable-unsafe-swiftshader" + relais,
                    QTWEBENGINE_REMOTE_DEBUGGING=f"127.0.0.1:{port}")
         import tempfile  # noqa: PLC0415
 
