@@ -5,7 +5,10 @@ téléchargement (le seul chemin vers le disque de l'utilisateur). Chaque foncti
 s'importe en natif, où rien ici n'a de sens. Une application n'a rien à importer d'ici pour ses fichiers :
 ``application(persistant=chemin)`` monte son dossier, et ``QFileDialog`` ouvre, télécharge."""
 
+import hashlib
+import json
 import os
+from pathlib import Path
 
 _synchro = {"etat": None, "attente": []}  # etat : None, "en cours" ou "encore" (une écriture est venue pendant la copie)
 _montes: set[str] = set()  # les dossiers montés par monter, dans IndexedDB ou sur le disque
@@ -17,6 +20,8 @@ SIGNE_DE_REFUS = "stockage refusé"
 
 def lire(cle):
     """Le texte rangé sous ``cle``, ou None (le ``null`` de JavaScript arrive en ``jsnull`` sous Pyodide, pas en None)."""
+    if not _web():
+        return _lire_fichier("local", cle)
     import js  # noqa: PLC0415
 
     texte = js.localStorage.getItem(cle)
@@ -28,6 +33,8 @@ def ecrire(cle, texte):
     Le refus va dans la boîte noire avec ce qui le fait comprendre : l'erreur du navigateur (QuotaExceededError : plein ;
     SecurityError : interdit, navigation privée ou cookies refusés), la taille refusée, et ce que le stockage de la page
     tient déjà ([L-76] SmartTeacher : « copie non rangée » sans motif)."""
+    if not _web():
+        return _ecrire_fichier("local", cle, texte)
     import js  # noqa: PLC0415
 
     try:
@@ -58,6 +65,9 @@ def _noter_refus(cle: str, texte: str, erreur: BaseException) -> None:
 
 
 def effacer(cle):
+    if not _web():
+        _chemin("local", cle).unlink(missing_ok=True)
+        return
     import js  # noqa: PLC0415
 
     js.localStorage.removeItem(cle)
@@ -65,6 +75,8 @@ def effacer(cle):
 
 def cles() -> list[str]:
     """Les clés de ``localStorage`` (celles de toute l'origine de la page) ; [] si le stockage est interdit."""
+    if not _web():
+        return _cles_fichiers("local")
     try:
         import js  # noqa: PLC0415
 
@@ -124,6 +136,14 @@ def ecrire_durable(cle: str, texte: str, apres=None) -> bool:
     validée (``durability: "strict"`` : sur le disque) et que la base, relue, tient exactement ``texte`` ; jamais sur un
     refus, ni quand une écriture plus récente de la même clé est passée entre-temps (la sienne l'appellera). Un refus va
     dans la boîte noire (``SIGNE_DE_REFUS``, avec l'erreur du navigateur). False si IndexedDB manque dès l'appel."""
+    if not _web():
+        if not _ecrire_fichier("durable", cle, texte, sur_disque=True):
+            return False
+        if apres is not None and _lire_fichier("durable", cle) == texte:
+            from qtpy6.QtCore import QTimer  # noqa: PLC0415
+
+            QTimer.singleShot(0, apres)  # comme IndexedDB : jamais pendant l'appel
+        return True
     from pyodide.ffi import create_once_callable  # noqa: PLC0415
 
     def fini(identique):
@@ -141,6 +161,8 @@ def ecrire_durable(cle: str, texte: str, apres=None) -> bool:
 
 async def lire_durable(cle: str) -> str | None:
     """Le texte rangé sous ``cle`` par ``ecrire_durable``, ou None (absent, ou IndexedDB refusé : noté)."""
+    if not _web():
+        return _lire_fichier("durable", cle)
     try:
         texte = await _magasin().lire(cle)
     except Exception as erreur:  # noqa: BLE001
@@ -362,3 +384,83 @@ def _copie_finie(erreur=None):
     attente, _synchro["attente"] = _synchro["attente"], []
     for reprendre in attente:
         reprendre()
+
+
+# Sur un bureau, les mêmes appels rangent des fichiers sous ``DOSSIER`` (par défaut ``stockage`` dans le dossier de
+# données de l'application, ``QStandardPaths.AppDataLocation``) : ``local/`` tient ce que le navigateur met dans
+# localStorage, ``durable/`` ce qu'il met dans IndexedDB ; un fichier par clé, nommé par la clé échappée. Le code appelant
+# écrit la même ligne des deux côtés (lecteur natif de SmartTeacher, [DAP-33], W1284).
+DOSSIER: str | None = None
+
+
+def _web() -> bool:
+    from . import navigateur  # noqa: PLC0415
+
+    return navigateur()
+
+
+def _dossier() -> str:
+    if DOSSIER is not None:
+        return DOSSIER
+    from qtpy6.QtCore import QStandardPaths  # noqa: PLC0415
+
+    return os.path.join(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation), "stockage")
+
+
+def _chemin(magasin: str, cle: str) -> Path:
+    """Le fichier d'une clé : nommé par l'empreinte de la clé (ni longueur, ni point, ni caractère interdit) ; il tient
+    ``[clé, texte]`` en JSON, d'où ``cles`` relit la clé et où un ``\\r`` passe intact."""
+    return Path(_dossier(), magasin, hashlib.sha256(cle.encode("utf-8", "surrogatepass")).hexdigest())
+
+
+def _lu(chemin: Path) -> list | None:
+    try:
+        contenu = json.loads(chemin.read_bytes())
+    except (OSError, ValueError):  # absent, illisible : comme une clé absente
+        return None
+    return contenu if isinstance(contenu, list) and len(contenu) == 2 else None
+
+
+def _lire_fichier(magasin: str, cle: str) -> str | None:
+    contenu = _lu(_chemin(magasin, cle))
+    return contenu[1] if contenu and contenu[0] == cle else None
+
+
+def _cles_fichiers(magasin: str) -> list[str]:
+    dossier = Path(_dossier(), magasin)
+    if not dossier.is_dir():
+        return []
+    return sorted(c[0] for p in dossier.iterdir() if not p.name.startswith(".") and (c := _lu(p)))
+
+
+def _ecrire_fichier(magasin: str, cle: str, texte: str, sur_disque: bool = False) -> bool:
+    """Écrit à côté puis renomme : une coupure laisse l'ancien texte ou le nouveau, jamais un mélange. ``sur_disque`` :
+    attendu jusqu'au disque, fichier puis dossier (``fsync``), comme ``durability: "strict"`` d'IndexedDB. False sur un
+    refus (disque plein, droits, texte inencodable), noté dans la boîte noire comme dans la page, sans temporaire laissé."""
+    chemin = _chemin(magasin, cle)
+    temporaire = chemin.with_name(f".{chemin.name}.{os.getpid()}")
+    try:
+        chemin.parent.mkdir(parents=True, exist_ok=True)
+        octets = json.dumps([cle, texte], ensure_ascii=False).encode("utf-8")
+        with open(temporaire, "wb") as fichier:
+            fichier.write(octets)
+            if sur_disque:
+                fichier.flush()
+                os.fsync(fichier.fileno())
+        os.replace(temporaire, chemin)
+        if sur_disque:
+            dossier = os.open(chemin.parent, os.O_RDONLY)
+            try:
+                os.fsync(dossier)
+            finally:
+                os.close(dossier)
+    except (OSError, ValueError) as erreur:  # UnicodeEncodeError est une ValueError
+        try:
+            temporaire.unlink(missing_ok=True)
+            from . import boite_noire  # noqa: PLC0415
+
+            boite_noire.noter(f"{SIGNE_DE_REFUS} (bureau, {magasin}) pour « {cle[:120]} » ({len(texte)} caractères) : {erreur}")
+        except Exception:  # noqa: BLE001, S110 - noter ne doit jamais changer ce que rend l'écriture
+            pass
+        return False
+    return True

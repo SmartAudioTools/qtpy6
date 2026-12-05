@@ -21,6 +21,7 @@ def pyodide(monkeypatch):
     monkeypatch.setitem(sys.modules, "pyodide", types.ModuleType("pyodide"))
     monkeypatch.setitem(sys.modules, "pyodide.ffi", ffi)
     monkeypatch.setattr(stockage, "_synchro", {"etat": None, "attente": []})
+    monkeypatch.setattr(stockage, "_web", lambda: True)  # la doublure tient lieu du navigateur : pas le magasin du bureau
     return rappels
 
 

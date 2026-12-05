@@ -337,9 +337,9 @@ def test_construire_avec_une_roue(tmp_path):
     construire(tmp_path / "app/app.py", tmp_path / "site2")
     assert "roues: []," in (tmp_path / "site2/index.html").read_text()
 
-def test_stockage_hors_navigateur():
-    with pytest.raises(ModuleNotFoundError):  # le module s'importe en natif ; ses fonctions, elles, veulent le navigateur
-        stockage.lire("cle")
+def test_stockage_hors_navigateur(monkeypatch, tmp_path):
+    monkeypatch.setattr(stockage, "DOSSIER", str(tmp_path))  # en natif : le magasin du bureau (tests/test_stockage_natif.py)
+    assert stockage.lire("cle") is None
 
 
 def en_navigateur(code):
