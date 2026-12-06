@@ -117,12 +117,18 @@ def _maison(dossier: str | os.PathLike[str]) -> None:
     emplacements standard (``QStandardPaths`` : documents, données, réglages, état… ; la corbeille, ``QSettings`` au
     format Ini), Python ``~`` et ``Path.home()``. Ce qui survit à un redémarrage sur un bureau survit ainsi au
     rechargement de la page, sans rien changer à l'application ; la maison de Pyodide (/home/pyodide) est en mémoire,
-    perdue à chaque rechargement. Le cache reste dans cette maison volatile (``XDG_CACHE_HOME``) : jetable par
-    définition, il n'a pas à remplir le stockage de la page ; le temporaire et le dossier d'exécution ne dépendent pas de
-    ``HOME``. Sans dossier persistant, rien ne change : rien ne peut survivre, et monter un dossier de son propre chef
-    demanderait au navigateur un stockage que l'application n'a pas réclamé."""
-    if "XDG_CACHE_HOME" not in os.environ:
-        os.environ["XDG_CACHE_HOME"] = os.path.join(os.path.expanduser("~"), ".cache")
+    perdue à chaque rechargement. Mais le dossier persistant est relu EN ENTIER en mémoire à chaque visite
+    (``stockage.monter``) : rien de jetable ne doit y tomber par défaut. Les caches restent donc dans la maison volatile,
+    sauf si l'application a déjà choisi leur place : ``XDG_CACHE_HOME`` (fontconfig, pip, jedi, parso…), ``MPLCONFIGDIR``
+    (hors Linux, matplotlib range son cache de polices dans ``~/.matplotlib`` ; son ``matplotlibrc`` éventuel suit, à
+    poser par l'application si elle veut le garder), et le bytecode (``sys.pycache_prefix``, sinon un script rangé dans le
+    dossier persistant puis importé y laisserait son ``__pycache__``). Le temporaire et le dossier d'exécution ne dépendent
+    pas de ``HOME``. Sans dossier persistant, rien ne change : rien ne peut survivre, et monter un dossier de son propre
+    chef demanderait au navigateur un stockage que l'application n'a pas réclamé."""
+    cache = os.environ.setdefault("XDG_CACHE_HOME", os.path.join(os.path.expanduser("~"), ".cache"))
+    os.environ.setdefault("MPLCONFIGDIR", os.path.join(cache, "matplotlib"))
+    if sys.pycache_prefix is None:  # PYTHONPYCACHEPREFIX ou -X pycache_prefix l'auraient posé au démarrage
+        sys.pycache_prefix = os.path.join(cache, "pycache")
     os.environ["HOME"] = os.path.abspath(dossier)
 
 

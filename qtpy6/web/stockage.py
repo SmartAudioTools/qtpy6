@@ -16,6 +16,8 @@ _natifs: set[str] = set()  # ceux d'entre eux qui sont un dossier du disque auto
 # Ce qui commence la ligne d'un refus dans la boîte noire (``_noter_refus``) : l'application qui envoie ses boîtes noires
 # le cherche pour envoyer aussi celle d'une visite au stockage refusé, sans gel ([L-76] SmartTeacher, W1163).
 SIGNE_DE_REFUS = "stockage refusé"
+# Au-delà, ``monter`` avertit dans la console (une détection, pas une limite) : voir ``_mesurer``.
+SEUIL_PERSISTANT = 100 * 2**20
 
 
 def lire(cle):
@@ -228,6 +230,7 @@ def monter(dossier: str | os.PathLike[str], disque: bool = False) -> None:
 
     fs = pyodide_js.FS
     if disque and getattr(js.window, "showDirectoryPicker", None) and _monter_sur_disque(str(dossier)):
+        _mesurer(str(dossier))
         return
     os.makedirs(dossier, exist_ok=True)
     options = js.Object.new()
@@ -239,6 +242,29 @@ def monter(dossier: str | os.PathLike[str], disque: bool = False) -> None:
     erreur = bloquant._suspendre(lambda resoudre: fs.syncfs(True, create_once_callable(lambda e=None: resoudre(e))))
     if erreur:
         raise OSError(f"IndexedDB : {erreur}")
+    _mesurer(str(dossier))
+
+
+def _mesurer(dossier: str) -> None:
+    """Dit dans la console la taille de ce que le montage vient de remettre dans ``dossier`` : IDBFS (comme le dossier du
+    disque) le relit EN ENTIER, à chaque visite, dans la mémoire de la page, et chaque copie vers IndexedDB repasse sur
+    tous ses fichiers ; un cache ou un journal qui y grossit sans fin finit en ouverture lente, puis en onglet tué faute
+    de mémoire. Au-delà de ``SEUIL_PERSISTANT``, un avertissement : la page ne fait rien d'autre, c'est à l'application
+    de ranger."""
+    octets = fichiers = 0
+    for racine, _, noms in os.walk(dossier):
+        for nom in noms:
+            try:
+                octets += os.lstat(os.path.join(racine, nom)).st_size
+            except OSError:
+                continue
+            fichiers += 1
+    taille = f"{octets / 2**20:.1f}".replace(".", ",")
+    print(f"qtpy6.web.stockage : dossier persistant {dossier} : {fichiers} fichiers, {taille} Mio", flush=True)
+    if octets > SEUIL_PERSISTANT:
+        print(f"qtpy6.web.stockage : attention, {dossier} dépasse {SEUIL_PERSISTANT // 2**20} Mio : il est relu en entier "
+              "en mémoire à chaque ouverture (ouverture lente, mémoire de l'onglet) ; ranger ou alléger ce qui s'y "
+              "accumule", flush=True)
 
 
 # Le choix du dossier, côté page : une fonction asynchrone qui rend la poignée du dossier autorisé, ou null pour rester

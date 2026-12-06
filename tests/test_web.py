@@ -68,7 +68,7 @@ def test_application_persistant_dans_le_navigateur():
         application(persistant="/tmp/eleve")
         print(montages)
     """)
-    assert sortie == "[(True, '/tmp/eleve')]"
+    assert sortie.splitlines()[-1] == "[(True, '/tmp/eleve')]"  # après la ligne de taille du montage
 
 
 # La page doublée (inerte) et un dossier persistant ``P`` monté par ``application`` ; ``H`` : la maison volatile de
@@ -89,11 +89,13 @@ _PAGE_PERSISTANTE = """
 """
 
 
-def en_navigateur_persistant(code, tmp_path):
+def en_navigateur_persistant(code, tmp_path, avant=""):
+    """``code`` après ``application(persistant=...)`` dans un navigateur simulé ; ``avant`` : ce que l'application a fait
+    avant cet appel (une variable d'environnement posée)."""
     maison, dossier = tmp_path / "home" / "pyodide", tmp_path / "persist"
     maison.mkdir(parents=True)
-    return (en_navigateur(textwrap.dedent(_PAGE_PERSISTANTE) + textwrap.dedent(code), str(maison), str(dossier)),
-            str(maison), str(dossier))
+    page = textwrap.dedent(_PAGE_PERSISTANTE).replace("application(persistant=P)\n", textwrap.dedent(avant) + "application(persistant=P)\n")
+    return en_navigateur(page + textwrap.dedent(code), str(maison), str(dossier)), str(maison), str(dossier)
 
 
 def test_emplacements_standard_dans_le_dossier_persistant(tmp_path):
@@ -161,6 +163,38 @@ def test_corbeille_dans_le_navigateur(tmp_path):
     fiche = Path(corbeille, "info/a b.txt-0001.trashinfo").read_text().splitlines()
     assert fiche[:2] == ["[Trash Info]", f"Path={dossier}/a%20b.txt"]
     assert fiche[2].startswith("DeletionDate=") and len(fiche[2]) == len("DeletionDate=2026-12-06T22:00:00")
+
+
+def test_caches_hors_du_dossier_persistant(tmp_path):
+    """Le dossier persistant devenu la maison est relu EN ENTIER en mémoire à chaque visite : aucun cache n'y tombe par
+    défaut. ``~/.cache`` (XDG : fontconfig, pip, jedi, parso), matplotlib (hors Linux, il prend ``~/.matplotlib`` pour
+    son cache de polices : sys.platform vaut emscripten) et le bytecode d'un module rangé dans le dossier persistant
+    (un script d'élève importé) restent dans la maison volatile de Pyodide."""
+    pytest.importorskip("matplotlib")
+    sortie, maison, dossier = en_navigateur_persistant("""
+        import importlib, matplotlib
+        open(f"{P}/script_eleve.py", "w").write("X = 1\\n")
+        sys.path.insert(0, P)
+        importlib.import_module("script_eleve")
+        lieux = {"XDG_CACHE_HOME": os.environ.get("XDG_CACHE_HOME"), "matplotlib": matplotlib.get_cachedir(),
+                 "pycache_prefix": sys.pycache_prefix}
+        print(json.dumps(lieux))
+        print(json.dumps([os.path.join(r, n) for r, ds, fs in os.walk(P) for n in ds + fs]))
+    """, tmp_path)
+    *_, lieux, arbre = sortie.splitlines()
+    for nom, lieu in json.loads(lieux).items():
+        assert lieu and lieu.startswith(maison + "/.cache"), (nom, lieu)
+    assert json.loads(arbre) == [f"{dossier}/script_eleve.py"]  # ni __pycache__ ni .matplotlib dans le dossier
+
+
+def test_caches_choisis_par_l_application_respectes(tmp_path):
+    """Une variable de cache que l'application a posée avant ``application(persistant=...)`` n'est pas remplacée."""
+    sortie, maison, dossier = en_navigateur_persistant("""
+        print(os.environ["XDG_CACHE_HOME"], os.environ["MPLCONFIGDIR"])
+    """, tmp_path, avant="""
+        os.environ["XDG_CACHE_HOME"], os.environ["MPLCONFIGDIR"] = "/choix/cache", "/choix/mpl"
+    """)
+    assert sortie.splitlines()[-1] == "/choix/cache /choix/mpl"
 
 
 def test_tactile_detecte_en_natif(app, monkeypatch):

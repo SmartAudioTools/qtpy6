@@ -49,6 +49,30 @@ def test_monter_laisse_le_navigateur_recopier_seul(pyodide, monkeypatch, tmp_pat
     assert stockage._montes == {str(dossier)}
 
 
+def test_monter_dit_la_taille_et_avertit_au_dela_du_seuil(pyodide, monkeypatch, tmp_path, capsys):
+    """À l'ouverture, la taille de ce qu'IndexedDB a remis dans le dossier (tout relu en mémoire à chaque visite) est dite
+    dans la console ; au-delà de ``SEUIL_PERSISTANT``, un avertissement : une détection, l'application continue."""
+    fs = sys.modules["pyodide_js"].FS
+    fs.filesystems, fs.mount = types.SimpleNamespace(IDBFS="idbfs"), lambda *a: None
+    monkeypatch.setitem(sys.modules, "js", types.SimpleNamespace(Object=types.SimpleNamespace(new=types.SimpleNamespace),
+                                                                 navigator=types.SimpleNamespace()))
+    monkeypatch.setattr(bloquant, "_suspendre", lambda brancher: (brancher(lambda e=None: None), pyodide[-1][1]()) and None)
+    monkeypatch.setattr(stockage, "_montes", set())
+    monkeypatch.setattr(stockage, "SEUIL_PERSISTANT", 3 * 2**20, raising=False)
+    petit, gros = tmp_path / "petit", tmp_path / "gros"
+    (petit / "a").mkdir(parents=True)
+    (petit / "a" / "f.txt").write_bytes(b"x" * 1000)
+    gros.mkdir()
+    with open(gros / "lourd.bin", "wb") as f:
+        f.truncate(5 * 2**20)  # creux : 5 Mio annoncés sans les écrire
+    stockage.monter(petit)
+    sortie = capsys.readouterr().out
+    assert f"{petit} : 1 fichiers, 0,0 Mio" in sortie and "attention" not in sortie
+    stockage.monter(gros)
+    sortie = capsys.readouterr().out
+    assert f"{gros} : 1 fichiers, 5,0 Mio" in sortie and "attention" in sortie and "3 Mio" in sortie
+
+
 def test_une_ecriture_pendant_la_copie_en_relance_une_seule(pyodide):
     stockage.synchroniser()
     stockage.synchroniser()
