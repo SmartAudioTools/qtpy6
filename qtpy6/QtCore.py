@@ -57,6 +57,8 @@ if sys.platform == 'emscripten':
     memoire_partagee.installer()  # SharedMemory : un SharedArrayBuffer partagé avec les Workers (page isolée)
     from .web import messages
     messages.doubler(globals())  # les avertissements que Qt-WASM émet par construction (pas d'ICU)
+    from .web import corbeille
+    corbeille.doubler()  # QFile.moveToTrash : la corbeille de freedesktop.org, sous la maison (persistante)
 
 __version__ = _QT_VERSION
 __version_info__ = tuple(int(part) for part in _QT_VERSION.split('.'))

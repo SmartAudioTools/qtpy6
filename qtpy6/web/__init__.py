@@ -68,6 +68,8 @@ def application(polices: str | os.PathLike[str] | None = None, defaut: QFont | t
     ordinaires, sans savoir où elle tourne ; le montage suspend le temps de la restauration, donc depuis le script ou
     un slot. Avec ``disque``, l'utilisateur d'un navigateur qui le permet (Chrome, Edge) peut choisir à la place un dossier
     réel de son disque, retrouvé d'une séance à l'autre (``stockage.monter``) ; sans effet en natif, ni sous Firefox.
+    Dans le navigateur, ce dossier devient aussi la maison de l'utilisateur (``_maison``) : les emplacements standard de
+    Qt, ses réglages et sa corbeille y survivent au rechargement, comme sur le disque d'un bureau.
     Partout, le ramasse-miettes ne passe plus qu'entre deux événements (``_ramasser``)."""
     from qtpy6.QtGui import QFont, QFontDatabase  # noqa: PLC0415 - voir la docstring du module
     from qtpy6.QtWidgets import QApplication  # noqa: PLC0415
@@ -105,7 +107,23 @@ def application(polices: str | os.PathLike[str] | None = None, defaut: QFont | t
             stockage.monter(persistant, disque)
         else:
             os.makedirs(persistant, exist_ok=True)
+    if persistant is not None and navigateur():
+        _maison(persistant)
     return QApplication.instance()
+
+
+def _maison(dossier: str | os.PathLike[str]) -> None:
+    """Dans le navigateur, le dossier persistant devient la maison de l'utilisateur (``HOME``) : Qt en tire ses
+    emplacements standard (``QStandardPaths`` : documents, données, réglages, état… ; la corbeille, ``QSettings`` au
+    format Ini), Python ``~`` et ``Path.home()``. Ce qui survit à un redémarrage sur un bureau survit ainsi au
+    rechargement de la page, sans rien changer à l'application ; la maison de Pyodide (/home/pyodide) est en mémoire,
+    perdue à chaque rechargement. Le cache reste dans cette maison volatile (``XDG_CACHE_HOME``) : jetable par
+    définition, il n'a pas à remplir le stockage de la page ; le temporaire et le dossier d'exécution ne dépendent pas de
+    ``HOME``. Sans dossier persistant, rien ne change : rien ne peut survivre, et monter un dossier de son propre chef
+    demanderait au navigateur un stockage que l'application n'a pas réclamé."""
+    if "XDG_CACHE_HOME" not in os.environ:
+        os.environ["XDG_CACHE_HOME"] = os.path.join(os.path.expanduser("~"), ".cache")
+    os.environ["HOME"] = os.path.abspath(dossier)
 
 
 def _ramasser(app):

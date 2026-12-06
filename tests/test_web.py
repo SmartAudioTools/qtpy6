@@ -41,7 +41,9 @@ def test_application_offscreen(app):
 def test_application_persistant_en_natif(app, tmp_path):
     """Le dossier qui survit d'un lancement à l'autre : en natif, un dossier du disque, créé au besoin ; rien d'autre."""
     dossier = tmp_path / "eleve" / "fichiers"
+    maison = os.environ.get("HOME")
     assert web.application(persistant=dossier) is app
+    assert os.environ.get("HOME") == maison  # la maison ne devient le dossier persistant que dans le navigateur
     assert dossier.is_dir()
     assert web.application(persistant=dossier) is app  # redonné : rien ne change
     assert not stockage._montes
@@ -67,6 +69,98 @@ def test_application_persistant_dans_le_navigateur():
         print(montages)
     """)
     assert sortie == "[(True, '/tmp/eleve')]"
+
+
+# La page doublée (inerte) et un dossier persistant ``P`` monté par ``application`` ; ``H`` : la maison volatile de
+# Pyodide (/home/pyodide), sans variable XDG, comme dans le navigateur. Le montage lui-même est éprouvé au-dessus.
+_PAGE_PERSISTANTE = """
+    import json, os, types
+    H, P = sys.argv[1], sys.argv[2]
+    os.environ["HOME"] = H
+    for v in ("XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR"):
+        os.environ.pop(v, None)
+    sys.modules["js"] = types.SimpleNamespace(document=types.SimpleNamespace(addEventListener=lambda *a: None),
+                                              setInterval=lambda *a: 0, Function=types.SimpleNamespace(new=lambda *a: lambda *b: types.SimpleNamespace(attendre=lambda f: None, poser=lambda *c: False)),
+                                              Object=types.SimpleNamespace(new=types.SimpleNamespace), navigator=types.SimpleNamespace())
+    sys.modules["pyodide"], sys.modules["pyodide.ffi"] = types.ModuleType("pyodide"), types.SimpleNamespace(create_proxy=lambda f: f, create_once_callable=lambda f: f)
+    from qtpy6.web import application, stockage
+    stockage.monter = lambda dossier, disque=False: (os.makedirs(dossier, exist_ok=True), stockage._montes.add(str(dossier)))
+    application(persistant=P)
+"""
+
+
+def en_navigateur_persistant(code, tmp_path):
+    maison, dossier = tmp_path / "home" / "pyodide", tmp_path / "persist"
+    maison.mkdir(parents=True)
+    return (en_navigateur(textwrap.dedent(_PAGE_PERSISTANTE) + textwrap.dedent(code), str(maison), str(dossier)),
+            str(maison), str(dossier))
+
+
+def test_emplacements_standard_dans_le_dossier_persistant(tmp_path):
+    """Dans le navigateur, ce qui survit à un redémarrage sur un bureau (maison, documents, données, réglages, état)
+    survit au rechargement : les emplacements standard de Qt tombent dans le dossier ``persistant`` ; le cache, le
+    temporaire et le dossier d'exécution restent volatils, comme leur sens Qt (CONFORMITE.md de [CAD-7], W1284)."""
+    sortie, maison, dossier = en_navigateur_persistant("""
+        from qtpy6.QtCore import QStandardPaths as S
+        print(json.dumps({l.name: S.writableLocation(l) for l in S.StandardLocation}))
+    """, tmp_path)
+    emplacements = json.loads(sortie.splitlines()[-1])
+    volatils = {"CacheLocation", "GenericCacheLocation", "TempLocation", "RuntimeLocation"}
+    persistants = {"DesktopLocation", "DocumentsLocation", "DownloadLocation", "HomeLocation", "AppDataLocation",
+                   "AppLocalDataLocation", "GenericDataLocation", "GenericConfigLocation", "AppConfigLocation",
+                   "ConfigLocation", "MusicLocation", "PicturesLocation", "MoviesLocation", "ApplicationsLocation",
+                   "FontsLocation", "StateLocation", "GenericStateLocation", "PublicShareLocation", "TemplatesLocation"}
+    for nom in persistants & set(emplacements):
+        assert emplacements[nom] == dossier or emplacements[nom].startswith(dossier + "/"), (nom, emplacements[nom])
+    for nom in volatils:
+        assert not emplacements[nom].startswith(dossier), (nom, emplacements[nom])
+    assert emplacements["CacheLocation"].startswith(maison + "/.cache")  # le cache reste celui de la maison volatile
+    assert emplacements["HomeLocation"] == dossier
+
+
+def test_reglages_ini_de_l_utilisateur_dans_le_dossier_persistant(tmp_path):
+    """``QSettings(IniFormat, UserScope, …)`` range son fichier sous les réglages de l'utilisateur : persistants."""
+    sortie, _, dossier = en_navigateur_persistant("""
+        from qtpy6.QtCore import QSettings
+        s = QSettings(QSettings.Format.IniFormat, QSettings.Scope.UserScope, "Org", "Appli")
+        s.setValue("n", 7)
+        s.sync()
+        print(s.fileName(), os.path.exists(s.fileName()))
+    """, tmp_path)
+    assert sortie.splitlines()[-1] == f"{dossier}/.config/Org/Appli.ini True"
+
+
+def test_corbeille_dans_le_navigateur(tmp_path):
+    """Qt-WASM n'a pas de corbeille (``QFile.moveToTrash`` rendait False, le fichier restait) : celle de freedesktop.org,
+    sous les données de l'utilisateur, donc dans le dossier persistant ; un nom déjà pris y prend un suffixe, la fiche
+    ``.trashinfo`` dit d'où il vient. La forme du retour est celle de la liaison (PyQt6 : ``(ok, chemin)``)."""
+    sortie, _, dossier = en_navigateur_persistant("""
+        from qtpy6 import PYQT6
+        from qtpy6.QtCore import QFile
+        print("supporte", QFile.supportsMoveToTrash())
+        for i in range(2):
+            with open(f"{P}/a b.txt", "w") as f:
+                f.write(f"v{i}")
+            r = QFile.moveToTrash(f"{P}/a b.txt")
+            print("statique", r if PYQT6 else (r, None), os.path.exists(f"{P}/a b.txt"))
+        with open(f"{P}/c.txt", "w") as f:
+            f.write("c")
+        q = QFile(f"{P}/c.txt")
+        print("instance", q.moveToTrash(), q.fileName())
+        print("absent", QFile.move_to_trash(f"{P}/rien"))
+    """, tmp_path)
+    corbeille = f"{dossier}/.local/share/Trash"
+    lignes = sortie.splitlines()[-5:]
+    assert lignes[0] == "supporte True"
+    assert lignes[1] in (f"statique (True, '{corbeille}/files/a b.txt') False", "statique (True, None) False")
+    assert lignes[2] in (f"statique (True, '{corbeille}/files/a b.txt-0001') False", "statique (True, None) False")
+    assert lignes[3] == f"instance True {corbeille}/files/c.txt"
+    assert lignes[4] in ("absent False", "absent (False, '')")
+    assert Path(corbeille, "files/a b.txt").read_text() == "v0"
+    assert Path(corbeille, "files/a b.txt-0001").read_text() == "v1"
+    fiche = Path(corbeille, "info/a b.txt-0001.trashinfo").read_text().splitlines()
+    assert fiche[:2] == ["[Trash Info]", f"Path={dossier}/a%20b.txt"]
+    assert fiche[2].startswith("DeletionDate=") and len(fiche[2]) == len("DeletionDate=2026-12-06T22:00:00")
 
 
 def test_tactile_detecte_en_natif(app, monkeypatch):
@@ -342,13 +436,13 @@ def test_stockage_hors_navigateur(monkeypatch, tmp_path):
     assert stockage.lire("cle") is None
 
 
-def en_navigateur(code):
+def en_navigateur(code, *args):
     """``code`` dans un interpréteur neuf où ``sys.platform`` est celui de Pyodide AVANT l'import de qtpy6 : ce que voient
     les doublures de QtCore et QtGui (le reste de Qt est celui de la machine). Rend la sortie."""
     entete = "import sys\nsys.platform = 'emscripten'\n"
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_API=qtpy6.API,  # la liaison des tests, dans le sous-processus aussi
                PYTHONPATH=os.pathsep.join(filter(None, [str(RACINE), os.environ.get("PYTHONPATH")])))
-    r = subprocess.run([sys.executable, "-c", entete + textwrap.dedent(code)], env=env, capture_output=True, text=True,
+    r = subprocess.run([sys.executable, "-c", entete + textwrap.dedent(code), *args], env=env, capture_output=True, text=True,
                        timeout=120)
     assert r.returncode == 0, r.stderr
     return r.stdout.strip()
