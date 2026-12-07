@@ -1,7 +1,6 @@
 """``qtpy6.web.requete`` : une requête HTTP qu'une coroutine attend, sur ``QNetworkAccessManager`` (le fetch du navigateur
 dans Qt-WASM, le réseau de Qt sur un bureau), et ``executer`` qui fait tourner une coroutine sur la boucle de Qt en natif
-(``QtAsyncio``), comme Pyodide le fait dans la page. Les services Dropbox du lecteur de SmartTeacher s'écrivent ainsi
-une fois pour la page et pour le bureau ([DAP-33], W1284)."""
+(``QtAsyncio``), comme Pyodide le fait dans la page."""
 
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -16,7 +15,6 @@ class _Echo(BaseHTTPRequestHandler):
         corps = self.rfile.read(int(self.headers["Content-Length"]))
         reponse = self.headers["X-Essai"].encode() + b"|" + corps
         self.send_response(201)
-        self.send_header("X-Retour", "r1")
         self.send_header("Content-Length", str(len(reponse)))
         self.end_headers()
         self.wfile.write(reponse)
@@ -59,11 +57,3 @@ def test_hote_injoignable_rend_none(app):
 
     statut, octets = requete.executer(principal())
     assert statut is None and octets == b""
-
-
-def test_avec_entetes_rend_ceux_de_la_reponse(app, serveur):
-    async def principal():
-        return await requete.demander(serveur, "POST", {"X-Essai": "a1"}, b"", avec_entetes=True)
-
-    statut, octets, entetes = requete.executer(principal())
-    assert (statut, octets, entetes["x-retour"]) == (201, b"a1|", "r1")

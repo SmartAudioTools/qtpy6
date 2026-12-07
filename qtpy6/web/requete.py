@@ -2,8 +2,7 @@
 (le fetch de la page dans Qt-WASM, le réseau de Qt en natif) dont la réponse résout un futur d'asyncio. ``executer``
 fait tourner une coroutine sur la boucle de Qt en natif (``QtAsyncio``) ; dans la page, Pyodide a déjà sa boucle.
 
-Le lecteur de SmartTeacher y écrit une fois ses échanges avec le dossier Dropbox du professeur, pour la page et pour le
-bureau ([DAP-33], W1284). Un statut d'erreur n'est pas une exception (l'appelant lit 409, 401…) ; un hôte injoignable
+Un statut d'erreur n'est pas une exception (l'appelant lit 409, 401…) ; un hôte injoignable
 rend ``(None, b"")``."""
 
 from __future__ import annotations
@@ -23,10 +22,9 @@ _gestionnaire: list = []  # [QNetworkAccessManager], créé au premier appel (ap
 
 
 async def demander(url: str, methode: str = "GET", entetes: dict[str, str] | None = None,
-                   corps: bytes | None = None, delai: int = 60_000, avec_entetes: bool = False) -> tuple:
+                   corps: bytes | None = None, delai: int = 60_000) -> tuple[int | None, bytes]:
     """Envoie la requête et rend ``(statut HTTP, octets du corps)`` à son retour. ``delai`` (ms) : un transfert
-    qui ne bouge plus depuis ce délai est abandonné (``setTransferTimeout``) et rend ``(None, b"")``, comme un hôte injoignable. ``avec_entetes`` : rend aussi les en-têtes de la réponse,
-    ``(statut, octets, {nom en minuscules: valeur})`` ({} sans réponse)."""
+    qui ne bouge plus depuis ce délai est abandonné (``setTransferTimeout``) et rend ``(None, b"")``, comme un hôte injoignable."""
     if not _gestionnaire:
         _gestionnaire.append(_reseau.QNetworkAccessManager())
     demande = _reseau.QNetworkRequest(QUrl(url))
@@ -39,12 +37,9 @@ async def demander(url: str, methode: str = "GET", entetes: dict[str, str] | Non
     def fini() -> None:
         statut = reponse.attribute(_reseau.QNetworkRequest.Attribute.HttpStatusCodeAttribute)
         octets = bytes(reponse.readAll().data())
-        entetes = {bytes(n.data()).decode("latin-1").lower(): bytes(v.data()).decode("utf-8", "replace")
-                   for n, v in reponse.rawHeaderPairs()} if statut is not None else {}
         reponse.deleteLater()
-        rendu = (int(statut), octets) if statut is not None else (None, b"")
         if not futur.done():
-            futur.set_result((*rendu, entetes) if avec_entetes else rendu)
+            futur.set_result((int(statut) if statut is not None else None, octets if statut is not None else b""))
 
     reponse.finished.connect(fini)
     return await futur
