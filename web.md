@@ -234,7 +234,13 @@ Le plus souvent rien : `construire` et le script tel quel. Ce qui reste différe
    QMainWindow sans parent, à chaque `show`/changement d'état (`_plein_ecran`, 12/10/2026) — une fenêtre Qt-WASM
    ordinaire a une barre de titre dessinée par Qt, que l'utilisateur peut déplacer, réduire et fermer. Un
    `show_full_screen()` explicite reste sans dommage ; une application dont la fenêtre principale n'est pas une
-   QMainWindow l'appelle encore elle-même.
+   QMainWindow l'appelle encore elle-même. **Plusieurs fenêtres de premier plan s'empilent comme sur le bureau** :
+   une seconde `QMainWindow`, fille de la principale (`Qt.WindowType.Window`) ou sans parent, occupe elle aussi toute
+   la page, au-dessus ; fermée, celle d'en dessous revient, ni détruite ni redimensionnée (Firefox et Chromium,
+   07/12/2026, `essais/pile_fenetres/page.py`, sonde `--pilote` : `topLevelAt` au milieu de la page, géométrie pleine page
+   de chacune, `frameGeometry` égale à `geometry`, donc ni cadre ni barre de titre, et un vrai clic puis de vraies touches
+   arrivent au champ de la fenêtre du dessus, à chaque étape). Rien à écrire pour ouvrir une fenêtre de plus : la même
+   ligne qu'en natif.
 9. **PyQt6 sous le capot** : qtpy6 traduit l'API, mais pas ce que PyQt6 ne fait pas. Pas d'arguments nommés de propriétés
    dans les constructeurs (`QPlainTextEdit(read_only=True)` échoue : setters), et une méthode redéfinie en Python se
    teste en camelCase (`heightForWidth`) — l'appel snake_case tombe sur la méthode de base C++.
