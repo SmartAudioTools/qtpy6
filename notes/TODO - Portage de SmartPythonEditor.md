@@ -534,6 +534,17 @@ Du plus bloquant au moins bloquant. « Niveau » : mesuré / lu dans les sources
       des balayages) ; ce qui manque, c'est l'échéance : 4 ordonnanceurs en chaîne (Worker, fil de la page partagé avec
       Qt et Python, Firefox, KWin), aucun ne garantit d'arriver avant le balayage.
 
+25. **Script suspendu par `QtCore.QEventLoop().exec()` : après un vrai clic, aucune touche n'arrive à Qt** (07/12/2026,
+    W1322, SmartTeacher [L-99] ; niveau : mesuré). Sonde `--pilote` de `essais/pile_fenetres/page.py` sous Firefox : le
+    clic donne bien le focus Qt au `QLineEdit`, mais `document.activeElement` reste `BODY` (aucun `qt-window-input-element`)
+    et « abc » tapé n'arrive pas, même la fenêtre principale seule ; le même fichier avec `app.exec()` : focus DOM sur
+    l'`INPUT` de Qt, touches reçues (Firefox et Chromium). Reproduction : `SmartTeacher_essais/equipe/w1322/variante_app/`
+    (`page.py` en `app.exec()`, journal `app.log`) contre la version `QEventLoop` de `essais/pile_fenetres/page.py` avant
+    ce08496 (journal `SmartTeacher_essais/equipe/w1322/sonde_firefox.log` de 21:3x). Pages réelles dans ce mode : aucune
+    côté SmartTeacher (pont_qt, pont_tableau : asyncio) ; `essais/fsmodel/page.py` l'emploie « comme celui de Spyder »
+    (son commentaire, non vérifié pour `spe.py`). Reste : vérifier Spyder, trouver pourquoi Qt-WASM ne donne pas le focus
+    du navigateur à son élément dans ce mode, corriger dans qtpy6.web.
+
 ## Décisions à prendre par l'utilisateur
 
 - **D1. Alias snake_case des signaux de qtpy6.** Options : (a) qtpy6 cesse d'aliasser les signaux (`_binding.py:154`) :
