@@ -2,8 +2,12 @@
 montage lui-même (restauration, copie, relecture après démontage) est éprouvé dans Firefox :
 web.md, « Rendre une application qtpy6 compatible », point 5."""
 
+import json
+import shutil
+import subprocess
 import sys
 import types
+from pathlib import Path
 
 import pytest
 
@@ -22,6 +26,9 @@ def pyodide(monkeypatch):
     monkeypatch.setitem(sys.modules, "pyodide.ffi", ffi)
     monkeypatch.setattr(stockage, "_synchro", {"etat": None, "attente": []})
     monkeypatch.setattr(stockage, "_web", lambda: True)  # la doublure tient lieu du navigateur : pas le magasin du bureau
+    # la restauration d'un montage, le sien seul (_IDBFS_JS, éprouvé avec le vrai IDBFS plus bas)
+    monkeypatch.setattr(stockage, "_idbfs", lambda: types.SimpleNamespace(
+        restaurer=lambda chemin, rappel: rappels.append((True, rappel))))
     return rappels
 
 
@@ -32,7 +39,7 @@ def test_monter_hors_navigateur():
 
 def test_monter_laisse_le_navigateur_recopier_seul(pyodide, monkeypatch, tmp_path):
     """Le montage demande ``autoPersist`` à IDBFS (la copie après chaque écriture est au navigateur, pas à l'application),
-    restaure (``syncfs(True)``) en suspendant, et note le dossier dans ``_montes`` pour ``application(persistant=...)``."""
+    restaure ce montage seul en suspendant, et note le dossier dans ``_montes`` pour ``application(persistant=...)``."""
     montages = []
     fs = sys.modules["pyodide_js"].FS
     fs.filesystems = types.SimpleNamespace(IDBFS="idbfs")
@@ -133,3 +140,54 @@ def test_ecrire_durable_n_appelle_apres_que_sur_une_ecriture_relue_identique(pyo
     assert appeles == [3]
     magasin.ecrire = lambda cle, texte: (_ for _ in ()).throw(RuntimeError("indexedDB absent"))
     assert stockage.ecrire_durable("k", "v4") is False and "indexedDB absent" in notes[-1]
+
+
+# Le vrai IDBFS d'Emscripten et ce module sous node, sur un faux indexedDB qui ordonne les transactions comme la norme
+# (harnais stockage_idbfs_harnais.mjs). [CAD-7], W1284 : deux défauts prouvés par trace dans Firefox (sonde
+# SmartTeacher_essais/equipe/w1284/etape3/idbfs/).
+HARNAIS = Path(__file__).parent / "stockage_idbfs_harnais.mjs"
+PYODIDE = Path(__file__).parent.parent / "site" / "pyodide-qt"
+# le témoin : la correction retirée (IDBFS d'Emscripten tel quel, restauration par FS.syncfs(true) de tous les montages)
+SANS_CORRECTION = """(FS) => ({ restaurer: (chemin, cb) => FS.syncfs(true, (err) => cb(err ? String(err) : null)) })"""
+
+
+def idbfs(cas: str, source: Path = Path(stockage.__file__)) -> dict:
+    if shutil.which("node") is None or not (PYODIDE / "pyodide.mjs").exists():
+        pytest.skip("node ou site/pyodide-qt absent")
+    sortie = subprocess.run(["node", str(HARNAIS), PYODIDE.as_uri() + "/", str(source), cas], capture_output=True,
+                            text=True, timeout=300, check=True).stdout
+    return json.loads(sortie.strip().splitlines()[-1])
+
+
+@pytest.fixture
+def sans_correction(tmp_path: Path) -> Path:
+    texte = Path(stockage.__file__).read_text(encoding="utf-8")
+    debut = texte.index('_IDBFS_JS = r"""') + len('_IDBFS_JS = r"""')
+    fin = texte.index('"""', debut)
+    (tmp_path / "stockage.py").write_text(texte[:debut] + SANS_CORRECTION + texte[fin:], encoding="utf-8")
+    return tmp_path / "stockage.py"
+
+
+def test_chaque_copie_validee_est_le_dossier_a_un_instant():
+    """Défaut 1 : la copie d'IDBFS prenait la liste des fichiers, attendait la base, puis lisait les contenus ; le
+    journal, écrit APRÈS le fichier qu'il décrit, était validé neuf à côté de l'ancien fichier, resté hors de la liste.
+    Aucun état validé de la base ne doit avoir un journal plus récent qu'un fichier."""
+    r = idbfs("ordre")
+    assert r["copies"] == 20 and r["etats"] >= r["copies"] and r["incoherents"] == 0 and r["final"], r
+
+
+def test_temoin_sans_correction_le_journal_devance_les_fichiers(sans_correction):
+    r = idbfs("ordre", sans_correction)
+    assert r["copies"] == 20 and r["incoherents"] >= r["copies"], r  # chaque tour provoqué
+
+
+def test_deux_montages_se_restaurent_apres_un_rechargement():
+    """Défaut 2 : la copie lancée par autoPersist pendant la restauration de A effaçait de la base ce qui n'était pas
+    encore remis, et la restauration de B (FS.syncfs(true), tous les montages) relisait A : « entry is undefined »."""
+    r = idbfs("recharge")
+    assert r["montages"] == {"A": "ok", "B": "ok"}, r
+    assert r["fichiers"] == {"A": 63, "B": 63} and r["cles"]["apres"] == r["cles"]["avant"], r
+
+
+def test_temoin_sans_correction_le_second_montage_echoue(sans_correction):
+    assert "undefined" in idbfs("recharge", sans_correction)["montages"]["B"]

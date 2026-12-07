@@ -233,16 +233,97 @@ def monter(dossier: str | os.PathLike[str], disque: bool = False) -> None:
         _mesurer(str(dossier))
         return
     os.makedirs(dossier, exist_ok=True)
+    idbfs = _idbfs()
     options = js.Object.new()
     options.autoPersist = True
     fs.mount(fs.filesystems.IDBFS, options, str(dossier))
     _montes.add(str(dossier))
     if getattr(js.navigator, "storage", None) and getattr(js.navigator.storage, "persist", None):
         js.navigator.storage.persist()
-    erreur = bloquant._suspendre(lambda resoudre: fs.syncfs(True, create_once_callable(lambda e=None: resoudre(e))))
+    erreur = bloquant._suspendre(lambda resoudre: idbfs.restaurer(str(dossier), create_once_callable(
+        lambda e=None: resoudre(e))))
     if erreur:
         raise OSError(f"IndexedDB : {erreur}")
     _mesurer(str(dossier))
+
+
+# L'IDBFS d'Emscripten, corrigé à deux endroits ([CAD-7], W1284, prouvé par trace dans Firefox) :
+#  - sa copie vers IndexedDB prend la liste des fichiers et leurs dates (getLocalSet), attend la lecture de la base, puis
+#    seulement lit les contenus : un fichier réécrit entre-temps, absent de la liste, garde son ancien contenu, à côté
+#    d'un journal lu dans son état neuf (journal plus récent que les fichiers qu'il décrit, validé, F5 ou non). Ici, la
+#    base est lue d'abord, puis liste, contenus, mises et effacements se font dans la même tâche JS, une seule
+#    transaction, annulée à la première erreur : chaque copie validée est l'état du dossier à un instant.
+#  - toutes ses opérations d'un montage passent par une file : une copie lancée par autoPersist pendant la restauration
+#    (chaque fichier remis en lance une) prenait une liste partielle et effaçait de la base ce qui n'était pas encore
+#    remis ; et FS.syncfs(true), appelé pour le montage suivant, restaurait de nouveau TOUS les montages, lisait des clés
+#    que cette copie effaçait (« entry is undefined »). Ici chaque montage restaure le sien seul (``restaurer``), et rien
+#    ne se copie avant la fin de sa restauration. ``FS.syncfs(false)`` de ``synchroniser`` passe par la même file.
+# Une date égale à l'instant de la copie précédente est recopiée : une écriture dans la même milliseconde, après elle,
+# n'aurait pas changé la date.
+_IDBFS_JS = r"""
+(FS) => {
+  const I = FS.filesystems.IDBFS;
+  if (I.qtpy6) return I.qtpy6;
+  const restaurerTout = I.syncfs;  // getLocalSet, getRemoteSet, reconcile : sûr dans la file, sur un dossier neuf
+  const enfiler = (mount, travail) => {
+    const file = (mount.qtpy6File ??= []);
+    const suivant = () => { if (file.length) file[0](() => { file.shift(); suivant(); }); };
+    file.push(travail);
+    if (file.length === 1) suivant();
+  };
+  const copier = (mount, fini) => I.getRemoteSet(mount, (err, remote) => {
+    if (err) return fini(err);
+    let tx = null;
+    try {
+      let local = null;
+      I.getLocalSet(mount, (e, l) => { if (e) throw e; local = l; });  // synchrone, comme loadLocalEntry
+      const avant = mount.qtpy6Instant ?? 0;
+      mount.qtpy6Instant = Date.now();
+      const mises = [], effaces = Object.keys(remote.entries).filter((k) => !local.entries[k]);
+      for (const [k, e] of Object.entries(local.entries)) {
+        const r = remote.entries[k], t = e.timestamp.getTime();
+        if (!r || r.timestamp.getTime() !== t || t >= avant)
+          I.loadLocalEntry(k, (e2, entree) => { if (e2) throw e2; mises.push([k, entree]); });
+      }
+      if (!mises.length && !effaces.length) return fini(null);
+      tx = remote.db.transaction([I.DB_STORE_NAME], "readwrite");
+      const store = tx.objectStore(I.DB_STORE_NAME);
+      tx.onerror = (e) => e.preventDefault();  // l'annulation suit, onabort la dit
+      tx.onabort = () => fini(tx.error || new Error("copie IndexedDB annulée"));
+      tx.oncomplete = () => fini(null);
+      for (const [k, entree] of mises) store.put(entree, k);  // clonées ici même : l'état de cet instant
+      for (const k of effaces) store.delete(k);
+    } catch (e) {
+      if (tx) { tx.onabort = null; tx.oncomplete = null; try { tx.abort(); } catch (x) {} }
+      return fini(e);
+    }
+  });
+  const copierSeul = (mount, populate, cb) => copier(mount, cb);
+  const restaurer = (mount, populate, cb) => restaurerTout(mount, true, (err) => { mount.qtpy6Instant = Date.now(); cb(err); });
+  I.syncfs = (mount, populate, cb) => enfiler(mount, (libre) =>
+    (populate ? restaurer : copierSeul)(mount, populate, (err) => { libre(); cb(err); }));
+  I.queuePersist = (mount) => {  // autoPersist : une copie prévue à la fois, prise à son départ
+    if (mount.qtpy6Prevue) return;
+    mount.qtpy6Prevue = true;
+    setTimeout(() => enfiler(mount, (libre) => {
+      mount.qtpy6Prevue = false;
+      copier(mount, (err) => { if (err) console.warn("qtpy6.web.stockage : copie IndexedDB refusée", err); libre(); });
+    }), 0);
+  };
+  I.qtpy6 = { restaurer: (chemin, cb) => I.syncfs(FS.lookupPath(chemin).node.mount, true, (err) => cb(err ? String(err) : null)) };
+  return I.qtpy6;
+}
+"""
+_idbfs_js: list = []  # [l'objet de _IDBFS_JS], une fois IDBFS corrigé
+
+
+def _idbfs():
+    if not _idbfs_js:
+        import pyodide_js  # noqa: PLC0415
+        from pyodide.code import run_js  # noqa: PLC0415
+
+        _idbfs_js.append(run_js(_IDBFS_JS)(pyodide_js.FS))
+    return _idbfs_js[0]
 
 
 def _mesurer(dossier: str) -> None:

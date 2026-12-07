@@ -62,6 +62,9 @@ def test_application_persistant_dans_le_navigateur():
                                                   setInterval=lambda *a: 0, Function=types.SimpleNamespace(new=lambda *a: lambda *b: types.SimpleNamespace(attendre=lambda f: None, poser=lambda *c: False)),
                                                   Object=types.SimpleNamespace(new=types.SimpleNamespace), navigator=types.SimpleNamespace())
         sys.modules["pyodide"], sys.modules["pyodide.ffi"] = types.ModuleType("pyodide"), types.SimpleNamespace(create_proxy=lambda f: f, create_once_callable=lambda f: f)
+        # stockage._IDBFS_JS : la restauration du seul montage (éprouvée avec le vrai IDBFS dans test_stockage.py)
+        sys.modules["pyodide.code"] = types.SimpleNamespace(run_js=lambda source: lambda FS: types.SimpleNamespace(
+            restaurer=lambda chemin, rappel: rappel()))
         from qtpy6.web import application, bloquant
         bloquant._suspendre = lambda brancher: brancher(lambda e=None: None)
         application(persistant="/tmp/eleve")
