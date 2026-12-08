@@ -40,3 +40,8 @@ observables, mesurés, et de les lister.
   `isFullScreen()` vrai alors que le navigateur ne l'est pas ; seule la fenêtre principale est rattrapée (par son
   filtre). Piste : doubler aussi `setVisible` (appel Python par affichage de widget, à mesurer contre W577), ou
   corriger l'état par défaut dans Qt-WASM (`QWasmIntegration::defaultWindowState`, nom non vérifié dans les sources). Mesure : `essais/pile_fenetres`.
+- [ ] **Session de l'onglet (`_session_de_l_onglet`, W1284, 08/12/2026) : deux cas non mesurés.** Onglet fermé puis
+  restauré (Ctrl+Maj+T, le navigateur rend son sessionStorage, donc `isSessionRestored()` vrai et le dossier
+  d'exécution revenu) : non simulable en sans-tête, non mesuré. Natif sous KDE Wayland réel : non mesuré depuis le bac
+  (`isSessionRestored()` faux en offscreen, vrai seulement lancé avec `-session`) ; une restauration de session KDE
+  relancerait le programme avec `-session`, et l'application relirait alors son état.

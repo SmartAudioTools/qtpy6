@@ -10,6 +10,8 @@ charge ce nom, sans rien à importer d'ici :
     QtPdf.QPdfDocument, QtPdfWidgets.QPdfView  pdf.js dans un <div> de la page calé sur le widget (``pdf``)
     QGuiApplication.applicationState(Changed)  la page visible, sans le focus, cachée, quittée (``_etat_de_la_page``)
     QCoreApplication.aboutToQuit     la page quittée pour de bon (``pagehide`` hors cache de pages)
+    QGuiApplication.sessionId(), isSessionRestored()   l'onglet est la session, un rechargement un programme relancé
+    QStandardPaths.RuntimeLocation   le dossier d'exécution, gardé le temps de l'onglet (``_session_de_l_onglet``)
     QWidget.closeEvent               l'onglet qu'on ferme : refusé (``ignore()``), le navigateur demande de confirmer
     QCoreApplication.arguments()     les paramètres de l'adresse en options (``?essai=3`` : ``--essai=3``)
     QProcess.startDetached(l'application, options)   la page rouverte à l'adresse de ces options (une relance)
@@ -127,6 +129,7 @@ def application(polices: str | os.PathLike[str] | None = None, defaut: QFont | t
             _dessiner_aussitot()
             _plein_ecran(app)
             _etat_de_la_page(app)
+            _session_de_l_onglet()
             from . import boite_noire  # noqa: PLC0415
 
             boite_noire.demarrer(app)  # le battement de la boucle de Qt dans la boîte noire de la page
@@ -432,6 +435,87 @@ def _etat_de_la_page(app):
     js.window.addEventListener("pageshow", create_proxy(revenue))
     js.window.addEventListener("pagehide", create_proxy(quittee))
     js.window.addEventListener("beforeunload", create_proxy(fermee))
+
+
+SESSION = "/run/user/qtpy6"  # XDG_RUNTIME_DIR de la page : le dossier d'exécution, adossé à sessionStorage
+_CLE_SESSION = "qtpy6-session|"  # préfixe des clés de sessionStorage : l'identifiant, puis un fichier par clé
+
+_SESSION_JS = r"""
+(FS, racine, prefixe, enospc) => {
+  const s = window.sessionStorage, dedans = (p) => typeof p === "string" && p.startsWith(racine + "/");
+  FS.mkdirTree(racine);
+  for (const cle of Object.keys(s)) {
+    if (!cle.startsWith(prefixe + racine + "/")) continue;
+    const chemin = cle.slice(prefixe.length), texte = atob(s.getItem(cle));
+    FS.mkdirTree(chemin.slice(0, chemin.lastIndexOf("/")));
+    FS.writeFile(chemin, Uint8Array.from(texte, (c) => c.charCodeAt(0)));
+  }
+  const garder = (chemin) => {
+    const octets = FS.readFile(chemin);
+    let texte = "";
+    for (let i = 0; i < octets.length; i += 32768) texte += String.fromCharCode.apply(null, octets.subarray(i, i + 32768));
+    try { s.setItem(prefixe + chemin, btoa(texte)); }
+    catch (e) { s.removeItem(prefixe + chemin); throw new FS.ErrnoError(enospc); }  // plein : OSError, rien d'ancien
+  };
+  const oublier = (chemin) => { for (const cle of Object.keys(s)) if (cle === prefixe + chemin || cle.startsWith(prefixe + chemin + "/")) s.removeItem(cle); };
+  const fermer = FS.close, effacer = FS.unlink, renommer = FS.rename, retirer = FS.rmdir;
+  FS.close = (flux) => {
+    const r = fermer(flux);
+    if (dedans(flux.path) && (flux.flags & 3)) garder(flux.path);  // le chemin d'abord : rien ailleurs
+    return r;
+  };
+  FS.unlink = (chemin) => { const r = effacer(chemin); if (dedans(chemin)) oublier(chemin); return r; };
+  FS.rmdir = (chemin) => { const r = retirer(chemin); if (dedans(chemin)) oublier(chemin); return r; };
+  FS.rename = (de, vers) => {
+    const r = renommer(de, vers);
+    if (dedans(de)) oublier(de);
+    if (dedans(vers) && FS.isFile(FS.stat(vers).mode)) garder(vers);
+    return r;
+  };
+}
+"""
+
+
+def _session_de_l_onglet() -> None:
+    """La session de Qt (``QGuiApplication.sessionId()``, ``sessionKey()``, ``isSessionRestored()``) et le dossier
+    d'exécution (``QStandardPaths.RuntimeLocation``, ``XDG_RUNTIME_DIR``) rendus à l'onglet : sur un bureau, ils durent
+    la session de connexion et un programme relancé par le gestionnaire de session y retrouve son état ; ici l'onglet
+    est la session, chaque rechargement un programme relancé. ``sessionId()`` est le même dans l'onglet (rechargement,
+    retour arrière, onglet dupliqué ou restauré), neuf dans un onglet neuf ; ``isSessionRestored()`` est vrai dès le
+    deuxième lancement de l'onglet ; ``sessionKey()`` compte les lancements.
+    Le dossier d'exécution est en mémoire, recopié dans ``sessionStorage`` À CHAQUE fermeture d'un fichier écrit, de
+    façon synchrone (unlink, rmdir, rename reflétés) : un fichier écrit au départ de la page dans un dossier IDBFS
+    (``stockage.monter``) n'était relu après aucun rechargement, Firefox comme Chromium, 0 sur 12 (synchronisation
+    asynchrone, non finie quand la page meurt ; mesure de SmartTeacher W1284, 08/12/2026), sessionStorage 12 sur 12.
+    Un sessionStorage plein fait échouer la fermeture (``OSError`` ENOSPC) et le fichier n'y est plus. Contenu
+    quelconque (octets en base64), quelques Mio au plus pour tout le dossier : des états, pas des données."""
+    import errno  # noqa: PLC0415
+    import uuid  # noqa: PLC0415
+
+    import js  # noqa: PLC0415 - voir la docstring du module
+    import pyodide_js  # noqa: PLC0415
+    from pyodide.code import run_js  # noqa: PLC0415
+    from qtpy6.QtGui import QGuiApplication  # noqa: PLC0415
+
+    from pyodide.ffi import jsnull  # noqa: PLC0415
+
+    def lu(cle: str) -> str | None:  # getItem rend jsnull, pas None, pour une clé absente
+        valeur = s.getItem(_CLE_SESSION + cle)
+        return None if valeur in (None, jsnull) else str(valeur)
+
+    s = js.sessionStorage
+    ident, lancement = lu("id"), int(lu("lancement") or 0) + 1
+    restauree = ident is not None
+    if not restauree:
+        ident = uuid.uuid4().hex
+        s.setItem(_CLE_SESSION + "id", ident)
+    s.setItem(_CLE_SESSION + "lancement", str(lancement))
+    QGuiApplication.sessionId = lambda _self: ident
+    QGuiApplication.sessionKey = lambda _self: str(lancement)
+    QGuiApplication.isSessionRestored = lambda _self: restauree
+    run_js(_SESSION_JS)(pyodide_js.FS, SESSION, _CLE_SESSION, errno.ENOSPC)
+    os.chmod(SESSION, 0o700)  # Qt refuse un dossier d'exécution ouvert aux autres
+    os.environ["XDG_RUNTIME_DIR"] = SESSION
 
 
 def _garder_le_focus():

@@ -2,6 +2,12 @@
 
 ## Non publié
 
+- Dans le navigateur, un onglet est une session Qt : `sessionId()` (tiré au premier lancement de l'onglet),
+  `sessionKey()` (numéro du lancement) et `isSessionRestored()` (vrai au rechargement et au retour arrière, faux dans un
+  onglet neuf) ; `QStandardPaths.RuntimeLocation` (`/run/user/qtpy6`) garde ses fichiers d'un lancement à l'autre du
+  même onglet, recopiés en `sessionStorage` à leur fermeture en écriture (synchrone : un fichier IDBFS écrit au départ
+  de la page était perdu, 0 sur 12 rechargements). Un dépassement du quota lève `OSError` (ENOSPC) à la fermeture.
+  Non mesurés : l'onglet restauré (Ctrl+Maj+T) et un nouvel onglet sous Chromium (SmartTeacher, W1284, 08/12/2026).
 - Dans le navigateur, chaque fenêtre de premier plan suit l'intention de l'application : `showMaximized()` occupe la
   page (sans cadre, maximisée), `showFullScreen()` demande le plein écran du navigateur et ne passe la fenêtre en plein
   écran qu'une fois accordé (une demande refusée hors geste de l'utilisateur ne change plus son état), Échap la rend
