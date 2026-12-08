@@ -2,6 +2,8 @@
 s'exécute en WebAssembly dans un élément de la page. Ce que Qt-WASM n'a pas et qui a un nom Qt est doublé là où qtpy6
 charge ce nom, sans rien à importer d'ici :
 
+    QWidget.windowTitle              le titre de l'onglet, celui de la fenêtre active (``_titre_de_la_page``)
+    QSettings().value("qtpy6/boite_noire_precedente")   la boîte noire de la visite précédente (``boite_noire``)
     QtCore.QProcess                  un Web Worker Pyodide sous sa surface (``travailleur.ProcessusWeb``)
     QtGui.QFontDatabase.systemFont(FixedFont)   la première police à chasse fixe que l'application a chargée
     QtCore.QThread, QThreadPool, QMutex…      des fils coopératifs (``fils``)
@@ -107,14 +109,14 @@ def application(polices: str | os.PathLike[str] | None = None, defaut: QFont | t
     from . import stockage  # noqa: PLC0415
 
     global _APP
-    app = QApplication.instance()
+    app, neuve = QApplication.instance(), False
     if app is None:
         if not navigateur() and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
             os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         app = QApplication(sys.argv[:1] + (options_de_la_page() if navigateur() else []))
     if _APP is not app:
         # Préparée une fois, qu'elle vienne d'ici ou de l'application (Spyder crée sa SpyderApplication, jalon 7).
-        _APP = app  # gardée : sous PyQt6, une
+        _APP, neuve = app, True  # gardée : sous PyQt6, une
         # QApplication dont la dernière référence Python disparaît est détruite, et toutes ses fenêtres avec elle
         _ramasser(app)
         if navigateur():
@@ -134,6 +136,7 @@ def application(polices: str | os.PathLike[str] | None = None, defaut: QFont | t
             from . import boite_noire  # noqa: PLC0415
 
             boite_noire.demarrer(app)  # le battement de la boucle de Qt dans la boîte noire de la page
+            _titre_de_la_page(app)
     if persistant is not None and str(persistant) not in stockage._montes:
         if navigateur():
             stockage.monter(persistant, disque)
@@ -141,7 +144,40 @@ def application(polices: str | os.PathLike[str] | None = None, defaut: QFont | t
             os.makedirs(persistant, exist_ok=True)
     if persistant is not None and navigateur():
         _maison(persistant)
+    if neuve and navigateur():
+        from . import boite_noire  # noqa: PLC0415
+
+        boite_noire.poser_precedente(app)  # la visite précédente, dans QSettings, une fois son dossier en place (_maison)
     return QApplication.instance()
+
+
+def _titre_de_la_page(app):
+    """Le titre de l'onglet suit celui de la fenêtre active (``windowTitle``), comme la barre des tâches d'un bureau : la
+    fenêtre qui prend le focus (``focusWindowChanged``) le pose, son titre changé ensuite aussi. Un menu, une infobulle, une
+    fenêtre sans titre le laissent tel quel (W1284, 08/12/2026 : SmartTeacher écrivait ``document.title`` lui-même)."""
+    import js  # noqa: PLC0415 - voir la docstring du module
+    from qtpy6.QtCore import Qt  # noqa: PLC0415
+
+    suivie = []
+    types = (Qt.WindowType.Window, Qt.WindowType.Dialog)
+
+    def poser(titre):
+        if titre:
+            js.document.title = titre
+
+    def focus(fenetre):
+        if fenetre is None or fenetre.type() not in types:
+            return
+        if suivie:
+            try:
+                suivie[0].windowTitleChanged.disconnect(poser)
+            except (TypeError, RuntimeError):  # déjà détruite
+                pass
+        suivie[:] = [fenetre]
+        fenetre.windowTitleChanged.connect(poser)
+        poser(fenetre.title())
+    app.focusWindowChanged.connect(focus)
+    focus(app.focusWindow())
 
 
 def _maison(dossier: str | os.PathLike[str]) -> None:
@@ -352,8 +388,9 @@ def _plein_ecran(app):
             if not principale and objet.inherits("QMainWindow") and objet.parent() is None:
                 principale.append(objet)
                 app.removeEventFilter(self)  # W577 : la principale trouvée, seules les fenêtres de la page comptent
-                QTimer.singleShot(0, lambda: (occuper(objet), qt_maximisee(objet)))  # hors de l'événement (le cadre
-                # ôté cache la fenêtre, remontrée aussitôt)
+                # hors de l'événement (le cadre ôté cache la fenêtre, remontrée aussitôt) ; déjà dans la page, elle garde
+                # son état : la principale passée en plein écran entre-temps n'est pas remaximisée (SmartTeacher, W1284)
+                QTimer.singleShot(0, lambda: remettre(objet) if objet in pages else (occuper(objet), qt_maximisee(objet)))
             elif objet in pages:
                 QTimer.singleShot(0, lambda: remettre(objet))  # hors de l'événement en cours de traitement
             return False

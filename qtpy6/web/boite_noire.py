@@ -7,6 +7,11 @@ dans le navigateur) y ajoute le battement de la boucle de Qt, qui distingue une 
 qu'a vécu la visite précédente de la même page, que l'application envoie où elle veut. La page l'expose aussi, sans import : ``window.qtpy6BoiteNoire.precedente()``. En natif, rien de tout cela n'a
 de sens : ``demarrer`` ne fait rien, ``precedente`` rend None, ``noter`` ne fait rien. Chaque fonction importe ``js`` à
 l'appel : le module s'importe en natif.
+
+L'application n'a besoin d'aucun de ces noms (W1284, 08/12/2026) : elle écrit dans la boîte par Qt (``qInfo``, ``qWarning``…,
+qui passent par la sortie d'erreur, que la page note), et lit la boîte précédente dans ses réglages,
+``QSettings().value(CLE)`` (``"qtpy6/boite_noire_precedente"``), que ``poser_precedente`` remplit à chaque chargement de la
+page ; en natif la clé n'est jamais posée : None.
 """
 from __future__ import annotations
 
@@ -15,6 +20,7 @@ import sys
 from qtpy6.QtCore import QObject, QTimer
 
 _minuterie: QTimer | None = None
+CLE = "qtpy6/boite_noire_precedente"
 
 
 def _boite():
@@ -53,3 +59,23 @@ def noter(texte: str) -> None:
     boite = _boite()
     if boite is not None:
         boite.noter(texte)
+
+
+def poser_precedente(app: QObject) -> None:
+    """La boîte de la visite précédente (``precedente``) dans les réglages par défaut de l'application (``QSettings()``, clé
+    ``CLE``), retirée s'il n'y en a pas ; reposée si l'application change ensuite son nom ou celui de son organisation (le
+    fichier des réglages change avec eux). Rien en natif."""
+    if sys.platform != "emscripten":
+        return
+    from qtpy6.QtCore import QSettings  # noqa: PLC0415
+    texte = precedente()
+
+    def poser(*_):
+        reglages = QSettings()
+        if texte is None:
+            reglages.remove(CLE)
+        else:
+            reglages.setValue(CLE, texte)
+    poser()
+    app.organizationNameChanged.connect(poser)
+    app.applicationNameChanged.connect(poser)

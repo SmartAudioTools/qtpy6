@@ -2,6 +2,16 @@
 
 ## Non publié
 
+- Dans le navigateur, le titre de l'onglet suit celui de la fenêtre active (`windowTitle`, fenêtres et dialogues), et
+  la boîte noire du lancement précédent se lit par `QSettings().value("qtpy6/boite_noire_precedente")`
+  (`qtpy6.web.boite_noire.CLE` ; None en natif ou sans boîte précédente). L'application écrit dans la boîte par
+  `qInfo`/`qWarning` (stderr, déjà noté par la page) : elle n'a plus à importer `js` pour l'un ni pour l'autre
+  (SmartTeacher, W1284, 08/12/2026).
+- Dans le navigateur, la fenêtre principale déjà dans la page garde son état quand qtpy6 la reconnaît : passée en plein
+  écran juste après son premier affichage, elle était remaximisée au tour suivant (le lecteur de SmartTeacher sortait
+  du plein écran à l'ouverture de la copie, sonde Firefox et Chromium, W1284, 08/12/2026). Les tests de `test_web.py`
+  qui simulent une page n'ont plus de `sessionStorage` à fournir (`_session_de_l_onglet` neutralisé), et la boîte noire
+  précédente s'écrit dans QSettings après le montage du dossier persistant.
 - `qtpy6.web.page_python(objet_js)` : un objet JS que la page passe à l'application, vu en Python. null, undefined et
   un membre absent valent None, un Uint8Array des `bytes`, un tableau une liste, un objet simple un `SimpleNamespace`,
   une fonction une fonction Python au retour converti, une promesse une coroutine. L'application n'a plus à connaître

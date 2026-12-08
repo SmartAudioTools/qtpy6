@@ -67,6 +67,7 @@ def test_application_persistant_dans_le_navigateur():
         sys.modules["pyodide.code"] = types.SimpleNamespace(run_js=lambda source: lambda FS: types.SimpleNamespace(
             restaurer=lambda chemin, rappel: rappel()))
         from qtpy6.web import application, bloquant
+        import qtpy6.web; qtpy6.web._session_de_l_onglet = lambda: None  # sessionStorage : sonde de SmartTeacher
         bloquant._suspendre = lambda brancher: brancher(lambda e=None: None)
         application(persistant="/tmp/eleve")
         application(persistant="/tmp/eleve")
@@ -97,6 +98,7 @@ _PAGE_VIVANTE = """
             f(e)
         return e
     from qtpy6.web import application, bloquant
+    import qtpy6.web; qtpy6.web._session_de_l_onglet = lambda: None  # sessionStorage : sonde de SmartTeacher
     bloquant._pyodide_plus_tard = lambda tache: tache()  # sans boucle de page ici, un slot reporté passe aussitôt
     app = application()
 """
@@ -361,6 +363,7 @@ _PAGE_PERSISTANTE = """
                                               Object=types.SimpleNamespace(new=types.SimpleNamespace), navigator=types.SimpleNamespace())
     sys.modules["pyodide"], sys.modules["pyodide.ffi"] = types.ModuleType("pyodide"), types.SimpleNamespace(create_proxy=lambda f: f, create_once_callable=lambda f: f)
     from qtpy6.web import application, stockage
+    import qtpy6.web; qtpy6.web._session_de_l_onglet = lambda: None  # sessionStorage : sonde de SmartTeacher
     stockage.monter = lambda dossier, disque=False: (os.makedirs(dossier, exist_ok=True), stockage._montes.add(str(dossier)))
     application(persistant=P)
 """
@@ -1555,6 +1558,7 @@ def test_police_fixe_dans_le_navigateur():
         sys.modules["pyodide"], sys.modules["pyodide.ffi"] = types.ModuleType("pyodide"), types.SimpleNamespace(create_proxy=lambda f: f)
         from qtpy6.QtGui import QFontDatabase
         from qtpy6.web import application
+        import qtpy6.web; qtpy6.web._session_de_l_onglet = lambda: None  # sessionStorage : sonde de SmartTeacher
         app = application(defaut=("Noto Sans", 9))  # sans dossier : aucune police chargée
         avant = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont).family()
         QFontDatabase.addApplicationFont("/usr/share/fonts/noto/NotoSans-Regular.ttf")  # pas à chasse fixe : sautée
@@ -1581,6 +1585,7 @@ def test_coller_passe_par_qt():
         from qtpy6.QtGui import QKeySequence
         from qtpy6.QtWidgets import QLineEdit
         from qtpy6.web import application
+        import qtpy6.web; qtpy6.web._session_de_l_onglet = lambda: None  # sessionStorage : sonde de SmartTeacher
         app = application()
         champ = QLineEdit()
         champ.show()
