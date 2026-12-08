@@ -28,6 +28,7 @@ Le reste, qui n'a pas d'équivalent Qt, est dans ce paquet :
     dispositions                     des dispositions qui se replient quand la place manque (Disposition, Rangee)
     defilement                       ZoneDefilante : une QScrollArea qui, dans le navigateur, ne repeint que la bande qui entre
     travailleur                      le Web Worker Pyodide piloté depuis Qt (Travailleur, ProcessusWeb, configurer)
+    page_python(objet_js)            un objet JS de la page vu en Python : None, bytes, SimpleNamespace, coroutines
     importer(nom, signaler)          importe un module en rendant la main à la page entre deux modules (l'avancement)
     lancer(script, args, pret)       exécute un script écrit pour le bureau, ``sys.exit(app.exec())`` compris
     lanceur                          un .py ou un .zip quelconque, dont il trouve le point d'entrée (la page du site)
@@ -754,6 +755,61 @@ def _dessiner_aussitot():
         };
         for (const nom of ["wheel", "pointerdown", "pointermove", "pointerup", "keydown", "keyup"])
           window.addEventListener(nom, () => vider());""")(vider)
+
+
+def page_python(objet_js: Any) -> Any:
+    """Un objet JS de la page (ses données et ses fonctions, qu'une page passe à l'application) vu en Python : chaque
+    membre lu, et le retour de chaque fonction appelée, arrive converti. null et undefined (et un membre absent) valent
+    None, une chaîne ou un nombre est déjà Python, un Uint8Array des ``bytes``, un tableau une liste, un objet simple
+    (``{texte, rev}``) un ``SimpleNamespace`` aux membres convertis, une fonction une fonction Python au retour converti ;
+    une promesse devient une coroutine qui rend la valeur convertie. Le reste (un élément du DOM) passe tel quel.
+    L'application n'a ainsi ni ``jsnull`` ni ``to_bytes`` à connaître, et la même page peut lui être donnée en natif par
+    un objet Python ordinaire. Les membres de ``objet_js`` lui-même sont lus à chaque accès (la page peut en ajouter
+    après) ; ceux d'un objet rendu, une fois."""
+    return _PagePython(objet_js)
+
+
+class _PagePython:
+    __slots__ = ("_js",)
+
+    def __init__(self, objet_js: Any) -> None:
+        self._js = objet_js
+
+    def __getattr__(self, nom: str) -> Any:
+        return _en_python(getattr(self._js, nom, None))
+
+    def __repr__(self) -> str:
+        return f"page_python({self._js!r})"
+
+
+def _en_python(valeur: Any) -> Any:
+    import inspect  # noqa: PLC0415
+    from types import SimpleNamespace  # noqa: PLC0415
+
+    from pyodide.ffi import JsProxy, jsnull  # noqa: PLC0415
+
+    if valeur is None or valeur is jsnull:
+        return None
+    if not isinstance(valeur, JsProxy):
+        return valeur
+    if valeur.typeof == "function":
+        def appel(*args: Any) -> Any:
+            retour = valeur(*args)
+            if inspect.isawaitable(retour):  # une promesse arrive en PyodideFuture
+                async def attendu() -> Any:
+                    return _en_python(await retour)
+                return attendu()
+            return _en_python(retour)
+        return appel
+    import js  # noqa: PLC0415
+
+    if js.Object.prototype.toString.call(valeur) == "[object Uint8Array]":
+        return valeur.to_bytes()
+    if js.Array.isArray(valeur):
+        return [_en_python(v) for v in valeur]
+    if js.Object.getPrototypeOf(valeur) in (js.Object.prototype, None, jsnull):  # {…} : un objet simple
+        return SimpleNamespace(**{str(k): _en_python(getattr(valeur, k)) for k in js.Object.keys(valeur)})
+    return valeur
 
 
 class RejetJs(Exception):  # noqa: N818 - le nom dit ce que c'est : une promesse rejetée, pas une erreur de Python

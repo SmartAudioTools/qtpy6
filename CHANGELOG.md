@@ -2,6 +2,11 @@
 
 ## Non publié
 
+- `qtpy6.web.page_python(objet_js)` : un objet JS que la page passe à l'application, vu en Python. null, undefined et
+  un membre absent valent None, un Uint8Array des `bytes`, un tableau une liste, un objet simple un `SimpleNamespace`,
+  une fonction une fonction Python au retour converti, une promesse une coroutine. L'application n'a plus à connaître
+  `jsnull` ni `to_bytes`, et la même page peut lui être donnée en natif par un objet Python (SmartTeacher, W1284,
+  08/12/2026).
 - Dans le navigateur, un onglet est une session Qt : `sessionId()` (tiré au premier lancement de l'onglet),
   `sessionKey()` (numéro du lancement) et `isSessionRestored()` (vrai au rechargement et au retour arrière, faux dans un
   onglet neuf) ; `QStandardPaths.RuntimeLocation` (`/run/user/qtpy6`) garde ses fichiers d'un lancement à l'autre du
