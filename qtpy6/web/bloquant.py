@@ -159,6 +159,9 @@ _suspendus = 0
 _reportes = 0  # tâches de ``_plus_tard`` pas encore finies
 _garde = None  # pose (True) ou retire (False) la garde des destructions différées : ``doubler_qtcore``
 _pompe_tourne = False  # la pompe est dans processEvents (et Qt y a peut-être suspendu un QDrag.exec)
+# La page part (de ``pagehide`` à ``pageshow``, posé par ``qtpy6.web._etat_de_la_page``) : aucune tâche n'est plus promise,
+# un slot reporté ne passerait jamais (``_relayer`` l'appelle donc sur place, comme une connexion directe en natif).
+_partante = False
 
 
 def _peut_suspendre():
@@ -384,7 +387,7 @@ def doubler_qtcore(ns):
         # Un QEvent passé en argument (Spyder : sig_key_pressed.emit(event) dans keyPressEvent) ne vit que le temps du
         # dispatch, et l'émetteur lit son accept() juste après l'emit : reporté, le slot lirait un objet C++ détruit et
         # son accept() viendrait trop tard (une touche insérée deux fois, Entrée perdue). Il s'exécute donc sur place.
-        if r.direct or (r.direct is False and _peut_suspendre()) or any(isinstance(a, QEvent) for a in args):
+        if r.direct or (r.direct is False and (_peut_suspendre() or _partante)) or any(isinstance(a, QEvent) for a in args):
             return executer(r, exp, args)  # appelé tout de suite, mais par le relais : sender() n'y vaut que par _expediteur
         _plus_tard(executer, r, exp, args)
         return None

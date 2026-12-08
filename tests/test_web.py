@@ -125,23 +125,31 @@ def test_etat_de_l_application_suit_la_page():
         "'ApplicationSuspended', 'aboutToQuit'] ApplicationSuspended"]
 
 
-def test_fermer_l_onglet_passe_par_close_event():
-    """Avant la fermeture de l'onglet, chaque fenêtre visible reçoit ``closeEvent`` ; une seule qui l'ignore fait demander
-    « Quitter la page ? » (``preventDefault``), comme un éditeur qui refuse sa fermeture sur un bureau."""
+def test_la_page_qui_part_appelle_ses_slots_sur_place():
+    """Un slot reporté à la tâche suivante (``_relayer``) ne passe jamais quand la page part : après ``pagehide``, aucune
+    tâche n'est promise. Dès ``pagehide`` et jusqu'à ``pageshow``, les slots passent donc sur place, ceux d'``aboutToQuit``
+    comme ceux qu'un écouteur de l'application émet ensuite (le pont de SmartTeacher : ``enregistrer`` puis ``ranger`` sur
+    ``enregistree``, la réponse perdue à la fermeture de l'onglet sans cela, sonde ``fermer_onglet``, W1284)."""
     sortie = en_navigateur(textwrap.dedent(_PAGE_VIVANTE) + textwrap.dedent("""
-        from qtpy6.QtWidgets import QWidget
-        class Fenetre(QWidget):
-            garder = False
-            def closeEvent(self, e):
-                print("closeEvent")
-                e.ignore() if self.garder else e.accept()
-        f = Fenetre(); f.show()
-        cachee = Fenetre(); cachee.garder = True
-        print(evenement("beforeunload").empeche)
-        f.garder = True
-        print(evenement("beforeunload").empeche, f.isVisible())
+        from qtpy6.QtCore import QObject, Signal
+        reportes = []
+        bloquant._pyodide_plus_tard = reportes.append  # la page part : la tâche suivante ne viendra pas
+        class Lecteur(QObject):
+            enregistree = Signal()
+        lecteur, vus = Lecteur(), []
+        lecteur.enregistree.connect(lambda: vus.append("rangée"))
+        app.aboutToQuit.connect(lambda: (vus.append("aboutToQuit"), lecteur.enregistree.emit()))
+        ecouter("pagehide", lambda e: lecteur.enregistree.emit())  # posé après qtpy6, comme le pont
+        lecteur.enregistree.emit()
+        print(vus, len(reportes))
+        reportes.clear()
+        evenement("pagehide", persisted=False)
+        print(vus, len(reportes))
+        evenement("pageshow")
+        lecteur.enregistree.emit()
+        print(len(reportes))
     """))
-    assert sortie.splitlines()[-4:] == ["closeEvent", "False", "closeEvent", "True True"]
+    assert sortie.splitlines()[-3:] == ["[] 1", "['aboutToQuit', 'rangée', 'rangée'] 0", "1"]
 
 
 def test_information_reseau_suit_la_page():

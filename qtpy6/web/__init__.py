@@ -10,7 +10,6 @@ charge ce nom, sans rien à importer d'ici :
     QtPdf.QPdfDocument, QtPdfWidgets.QPdfView  pdf.js dans un <div> de la page calé sur le widget (``pdf``)
     QGuiApplication.applicationState(Changed)  la page visible, sans le focus, cachée, quittée (``_etat_de_la_page``)
     QCoreApplication.aboutToQuit     la page quittée pour de bon (``pagehide`` hors cache de pages)
-    QWidget.closeEvent               l'onglet qu'on ferme : refusé (``ignore()``), le navigateur demande de confirmer
     QCoreApplication.arguments()     les paramètres de l'adresse en options (``?essai=3`` : ``--essai=3``)
     QProcess.startDetached(l'application, options)   la page rouverte à l'adresse de ces options (une relance)
     QtNetwork.QNetworkInformation    la joignabilité de ``navigator.onLine`` et ses changements (``reseau_web``)
@@ -250,14 +249,17 @@ def _etat_de_la_page(app):
         fenêtre réduite), ``ApplicationInactive`` visible sans le focus, ``ApplicationActive`` visible avec, et
         ``ApplicationSuspended`` quand la page part (``pagehide``) : sauver son état, elle peut être tuée sans autre avis ;
       - ``aboutToQuit`` quand la page part pour de bon (``pagehide`` hors cache de retour arrière) ;
-      - ``closeEvent`` des fenêtres de premier plan visibles avant la fermeture de l'onglet (``beforeunload``) : une
-        fenêtre qui l'ignore (``evenement.ignore()``) fait demander au navigateur « Quitter la page ? », comme un éditeur
-        refuse sa fermeture sur un bureau."""
+    de ``pagehide`` à ``pageshow``, les slots passent sur place (``bloquant._partante``) : reportés à la tâche suivante,
+    ils ne passeraient jamais, ni ceux de ces signaux ni ceux qu'un écouteur de la page émet après.
+    Pas de ``closeEvent`` à ``beforeunload`` : un filtre qui voit ``QEvent.Close`` tient la fenêtre pour fermée, or la page
+    peut rester (« Quitter la page ? », « Rester ») ; envoyé, il retirait la copie ouverte de SmartTeacher de son pont, qui
+    ne demandait plus de garder la page pour une copie rendue pas encore envoyée (sonde ``quitter_annule``, W1284)."""
     import js  # noqa: PLC0415 - voir la docstring du module
     from pyodide.ffi import create_proxy  # noqa: PLC0415
     from qtpy6.QtCore import Qt  # noqa: PLC0415
-    from qtpy6.QtGui import QCloseEvent, QGuiApplication  # noqa: PLC0415
-    from qtpy6.QtWidgets import QApplication  # noqa: PLC0415
+    from qtpy6.QtGui import QGuiApplication  # noqa: PLC0415
+
+    from . import bloquant  # noqa: PLC0415
 
     etats = Qt.ApplicationState
     etat = [None]
@@ -273,28 +275,23 @@ def _etat_de_la_page(app):
             app.applicationStateChanged.emit(nouveau)
 
     def quittee(evenement):
+        bloquant._partante = True  # avant tout slot : ceux de ce départ, puis ceux des écouteurs posés après qtpy6
         poser(etats.ApplicationSuspended)
         if not getattr(evenement, "persisted", False):
             app.aboutToQuit.emit()
 
-    def fermee(evenement):
-        refus = False
-        for fenetre in QApplication.topLevelWidgets():
-            if fenetre.isVisible():
-                demande = QCloseEvent()
-                QApplication.sendEvent(fenetre, demande)
-                refus = refus or not demande.isAccepted()
-        if refus:
-            evenement.preventDefault()
-            evenement.returnValue = ""
-
     etat[0] = lu()
     QGuiApplication.applicationState = staticmethod(lambda: etat[0])
     revue = create_proxy(lambda *_: poser(lu()))
-    for cible, nom in ((js.document, "visibilitychange"), (js.window, "focus"), (js.window, "blur"), (js.window, "pageshow")):
+    for cible, nom in ((js.document, "visibilitychange"), (js.window, "focus"), (js.window, "blur")):
         cible.addEventListener(nom, revue)
+
+    def revenue(*_):  # du cache de retour arrière : les tâches reprennent
+        bloquant._partante = False
+        poser(lu())
+
+    js.window.addEventListener("pageshow", create_proxy(revenue))
     js.window.addEventListener("pagehide", create_proxy(quittee))
-    js.window.addEventListener("beforeunload", create_proxy(fermee))
 
 
 def _garder_le_focus():
