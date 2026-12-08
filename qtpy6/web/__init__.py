@@ -185,61 +185,177 @@ def _ramasser(app):
 
 
 def _plein_ecran(app):
-    """La fenêtre principale occupe toute la page, sans cadre, ni titre, ni boutons. Une fenêtre Qt-WASM ordinaire est
-    dessinée par Qt DANS le canevas, avec une barre de titre qui permet de la réduire ou de la déplacer dans la page
+    """Une fenêtre de premier plan qui occupe la page n'a ni cadre, ni titre, ni boutons. Une fenêtre Qt-WASM ordinaire
+    est dessinée par Qt DANS le canevas, avec une barre de titre qui permet de la réduire ou de la déplacer dans la page
     (SmartPythonEditor dans Chromium, 12/10/2026 : « il faut qu'il utilise toute la page du navigateur sans cadre ni
-    titre ni boutons de fenêtre ») ; seul l'état plein écran l'en dispense. L'application le demandait elle-même
-    (``show_full_screen()``, web.md), donc une branche propre au navigateur : c'est ici que cela se fait. Un filtre
-    d'événements de l'application remet en plein écran la première QMainWindow sans parent chaque fois qu'elle est
-    montrée ou change d'état (Spyder passe par ``show``, ``showMaximized``, ``setWindowState`` et ``showNormal`` selon
-    sa configuration) ; les dialogues et les autres fenêtres gardent leur cadre.
+    titre ni boutons de fenêtre »). Le sens est celui que l'application donne déjà sur un bureau (W1284, 08/12/2026) :
+      - ``showMaximized`` : la fenêtre occupe la page, sans cadre (maximisée sans cadre remplit tout le canevas, comme
+        plein écran : Firefox et Chromium, 08/12/2026) ;
+      - ``showFullScreen`` : de plus, le plein écran du NAVIGATEUR (barres d'onglets, d'adresse et d'outils masquées,
+        « un bouton pour passer le navigateur en plein ecran », 12/10/2026) et, dans Chrome et Edge, le clavier
+        (``navigator.keyboard.lock`` : Échap ne fait plus sortir qu'appuyée longuement). La fenêtre ne devient plein écran
+        (``isFullScreen()``, ``WindowStateChange``) qu'une fois le navigateur passé en plein écran ; il ne l'accorde que
+        pendant un geste de l'utilisateur (clic, touche) : demandé hors geste, il refuse sans bruit, et la fenêtre reste
+        maximisée, sans avoir jamais été plein écran ;
+      - ``show`` : ce que Qt-WASM en fait, une fenêtre de premier plan qui couvre la page (il la met d'office en plein
+        écran ; ici maximisée sans cadre, même géométrie, état vrai : essais/pile_fenetres, 08/12/2026) ; un dialogue
+        garde sa taille et son cadre ;
+      - ``showNormal`` : une fenêtre à sa taille, avec son cadre, flottante dans la page (volets détachés de Spyder,
+        fenêtres d'outils) ; celle qui sort ainsi du plein écran ou de la page retrouve son cadre. Limite : les doublures
+        sont celles de ``QWidget.show*`` ; ``setVisible(True)`` n'y passe pas (TODO « Supprimer les doublures web », 4) ;
+      - une sortie par le navigateur (Échap, F11, une autre application devant) rend maximisées, par UN
+        ``WindowStateChange`` chacune, les fenêtres qui étaient plein écran, comme un gestionnaire de fenêtres.
+    Chaque sens ne fait rien si l'autre côté est déjà dans l'état voulu : pas de boucle. Une fenêtre ne reste jamais
+    plein écran pour Qt sans le navigateur (``setWindowState`` compris) : elle revient à maximisée.
 
-    Le mode plein écran que l'application propose (F11 de Spyder : ``showFullScreen``, puis ``showNormal`` ou
-    ``showMaximized`` pour en sortir) devient celui du NAVIGATEUR pour cette fenêtre : barres d'onglets, d'adresse et
-    d'outils masquées (« un bouton pour passer le navigateur en plein ecran », 12/10/2026). Le navigateur ne l'accorde
-    que pendant un geste de l'utilisateur (clic, touche) : demandé hors geste, il est refusé sans bruit. En sortie, la
-    fenêtre garde toute la page."""
+    La fenêtre principale (la première QMainWindow sans parent montrée) occupe toujours la page, même montrée par ``show``
+    ou ``showNormal``, et y est ramenée après ``setWindowState``, ``restoreGeometry`` ou ``restoreState`` (Spyder restaure
+    sa géométrie) : sans cela une application faite pour le bureau s'ouvre dans un cadre au milieu de la page. Pour la
+    trouver, un filtre d'événements de toute l'application, retiré dès qu'elle est trouvée (W577 : ce filtre coûtait un
+    appel Python par événement, 40 463 au démarrage de SmartPythonEditor, 1,7 s profilées ; pendant un jeu Pyxel, chaque
+    minuterie et chaque peinture) ; ensuite, un filtre sur les seules fenêtres qui occupent la page."""
+    import weakref  # noqa: PLC0415
+
     import js  # noqa: PLC0415
+    from pyodide.ffi import create_proxy  # noqa: PLC0415
 
     from qtpy6.QtCore import QEvent, QObject, Qt, QTimer  # noqa: PLC0415
     from qtpy6.QtWidgets import QWidget  # noqa: PLC0415
 
-    principale = []
-    navigateur_plein = js.Function.new("entrer", """const d = document;
-        if (entrer) { if (!d.fullscreenElement) d.documentElement.requestFullscreen().catch(() => {}); }
-        else if (d.fullscreenElement) d.exitFullscreen().catch(() => {});""")
-    remplir = QWidget.showFullScreen
+    page, principale = js.document, []
+    pages, demandeuses = weakref.WeakSet(), weakref.WeakSet()  # les fenêtres qui occupent la page ; celles qui attendent
+    sans_cadre = Qt.WindowType.FramelessWindowHint  # le plein écran du navigateur
+    plein_ecran, maximisee = Qt.WindowState.WindowFullScreen, Qt.WindowState.WindowMaximized
+    qt_montrer, qt_plein, qt_maximisee, qt_normale = (QWidget.show, QWidget.showFullScreen, QWidget.showMaximized,
+                                                      QWidget.showNormal)
+    rien = create_proxy(lambda _: None)
 
-    def doublure(origine, entrer):
-        def montrer(self):
-            if principale and self is principale[0]:
-                navigateur_plein(entrer)
-                if not entrer:
-                    return
-            origine(self)
-        return montrer
+    def navigateur_plein():
+        return bool(getattr(page, "fullscreenElement", None))  # null arrive en jsnull, faux comme None
 
-    QWidget.showFullScreen = doublure(QWidget.showFullScreen, True)
-    QWidget.showNormal = doublure(QWidget.showNormal, False)
-    QWidget.showMaximized = doublure(QWidget.showMaximized, False)
+    def clavier():
+        return getattr(js.navigator, "keyboard", None)  # Chrome et Edge seuls
+
+    def occuper(fenetre):
+        """La fenêtre occupe la page : sans cadre, suivie par le filtre. Faux pour un widget qui n'est pas une fenêtre."""
+        if fenetre in pages:
+            return True
+        if not fenetre.isWindow():
+            return False
+        pages.add(fenetre)
+        fenetre.installEventFilter(filtre)
+        if not fenetre.windowFlags() & sans_cadre:
+            fenetre.setWindowFlag(sans_cadre, True)  # cache la fenêtre si elle était montrée : remontrée par l'appelant
+            fenetre._qtpy6_cadre_ote = True
+        return True
+
+    def liberer(fenetre):
+        """La fenêtre redevient flottante, avec son cadre si c'est ici qu'il a été ôté."""
+        pages.discard(fenetre)
+        fenetre.removeEventFilter(filtre)
+        if getattr(fenetre, "_qtpy6_cadre_ote", False):
+            fenetre._qtpy6_cadre_ote = False
+            fenetre.setWindowFlag(sans_cadre, False)
+
+    def est_principale(fenetre):
+        return bool(principale) and fenetre is principale[0]
+
+    def quitter_le_plein_ecran(fenetre):
+        """Le navigateur quitte le plein écran si plus aucune autre fenêtre ne l'occupe ; le clavier est rendu."""
+        demandeuses.discard(fenetre)
+        autres = [f for f in pages if f is not fenetre and (f.isFullScreen() or f in demandeuses)]
+        if navigateur_plein() and not autres:
+            getattr(page.exitFullscreen(), "catch")(rien)  # le clavier rendu par fullscreenchange
+        elif not autres and (k := clavier()) is not None:
+            k.unlock()
+
+    def show_full_screen(self):
+        if not occuper(self):
+            return qt_plein(self)
+        if not self.isVisible() or not self.windowState() & (maximisee | plein_ecran):
+            qt_maximisee(self)  # montrée tout de suite ; plein écran quand le navigateur l'accorde
+        if not navigateur_plein():
+            demandeuses.add(self)
+            getattr(page.documentElement.requestFullscreen(), "catch")(rien)
+        elif not self.isFullScreen():
+            qt_plein(self)
+        if (k := clavier()) is not None:
+            getattr(k.lock(), "catch")(rien)
+        return None
+
+    def show_maximized(self):
+        if not occuper(self):
+            return qt_maximisee(self)
+        if self.isFullScreen() or self in demandeuses:
+            quitter_le_plein_ecran(self)
+        if self.windowState() != maximisee or not self.isVisible():
+            qt_maximisee(self)
+        return None
+
+    def show_normal(self):
+        if est_principale(self):
+            return show_maximized(self)
+        if self in pages:
+            if self.isFullScreen() or self in demandeuses:
+                quitter_le_plein_ecran(self)
+            liberer(self)
+        return qt_normale(self)
+
+    def show(self):
+        if est_principale(self) and not self.isVisible():
+            return show_maximized(self)
+        # Qt-WASM montre d'office une fenêtre de premier plan (Qt.Window) en plein écran (mesuré : essais/pile_fenetres,
+        # 08/12/2026) : elle couvre la page, mais isFullScreen() mentirait, le navigateur ne l'étant pas. Même page
+        # couverte, état vrai : maximisée sans cadre, posés AVANT l'affichage (ôter le cadre d'une fenêtre affichée la
+        # recrée, et Qt la laisse inactive : isActiveWindow faux, focusWidget None). Dialogue, outil, menu, infobulle :
+        # à leur taille.
+        if (self.windowType() == Qt.WindowType.Window and not self.isVisible() and self not in demandeuses
+                and not self.windowState() & (Qt.WindowState.WindowMaximized | Qt.WindowState.WindowMinimized)
+                and not navigateur_plein()):
+            occuper(self)
+            return qt_maximisee(self)
+        return qt_montrer(self)
+
+    QWidget.show, QWidget.showNormal = show, show_normal
+    QWidget.showFullScreen, QWidget.showMaximized = show_full_screen, show_maximized
+
+    def navigateur_change(_evenement):
+        if navigateur_plein():
+            for fenetre in list(demandeuses):
+                if not fenetre.isFullScreen():
+                    qt_plein(fenetre)
+        else:
+            if (k := clavier()) is not None:
+                k.unlock()
+            for fenetre in list(pages):
+                if fenetre.isFullScreen():
+                    qt_maximisee(fenetre)
+        demandeuses.clear()
+
+    page.addEventListener("fullscreenchange", create_proxy(navigateur_change))
+
+    def remettre(fenetre):
+        """Plein écran pour Qt sans le navigateur : maximisée ; la principale ni maximisée ni plein écran : maximisée."""
+        etat = fenetre.windowState()
+        if fenetre.isVisible() and fenetre in pages and (
+                etat & plein_ecran and not navigateur_plein() or est_principale(fenetre) and not etat & (maximisee | plein_ecran)):
+            qt_maximisee(fenetre)
 
     class PleinEcran(QObject):
         def eventFilter(self, objet, evenement):  # noqa: N802
-            if (evenement.type() in (QEvent.Type.Show, QEvent.Type.WindowStateChange) and objet.isWidgetType()
-                    and objet.inherits("QMainWindow") and objet.parent() is None):
-                if not principale:
-                    principale.append(objet)
-                    # W577 : le filtre de TOUTE l'application coûtait un appel Python par événement (40 463 au démarrage
-                    # de SmartPythonEditor, 1,7 s profilées ; pendant un jeu Pyxel, chaque minuterie et chaque peinture) ;
-                    # la fenêtre trouvée, seul l'état de celle-ci compte.
-                    app.removeEventFilter(self)
-                    objet.installEventFilter(self)
-                if objet is principale[0] and not objet.windowState() & Qt.WindowState.WindowFullScreen:
-                    QTimer.singleShot(0, lambda: remplir(objet))  # hors de l'événement en cours de traitement
+            if evenement.type() not in (QEvent.Type.Show, QEvent.Type.WindowStateChange) or not objet.isWidgetType():
+                return False
+            if not principale and objet.inherits("QMainWindow") and objet.parent() is None:
+                principale.append(objet)
+                app.removeEventFilter(self)  # W577 : la principale trouvée, seules les fenêtres de la page comptent
+                QTimer.singleShot(0, lambda: (occuper(objet), qt_maximisee(objet)))  # hors de l'événement (le cadre
+                # ôté cache la fenêtre, remontrée aussitôt)
+            elif objet in pages:
+                QTimer.singleShot(0, lambda: remettre(objet))  # hors de l'événement en cours de traitement
             return False
 
-    app._qtpy6_plein_ecran = PleinEcran(app)
-    app.installEventFilter(app._qtpy6_plein_ecran)
+    filtre = app._qtpy6_plein_ecran = PleinEcran(app)
+    app.installEventFilter(filtre)
 
 
 def _etat_de_la_page(app):

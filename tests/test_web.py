@@ -125,6 +125,141 @@ def test_etat_de_l_application_suit_la_page():
         "'ApplicationSuspended', 'aboutToQuit'] ApplicationSuspended"]
 
 
+# Le plein écran de la page doublé : ``accorder`` dit si le navigateur accorde la demande (geste de l'utilisateur ou non) ;
+# ``fullscreenchange`` part comme dans le navigateur, après coup (à la tâche suivante, ici dans ``etat``).
+_PLEIN_ECRAN = """
+    from qtpy6.QtCore import QEvent, QObject, Qt
+    from qtpy6.QtWidgets import QMainWindow
+    page.fullscreenElement, accorder, demandes, a_venir = None, [True], [], []
+    promesse = types.SimpleNamespace(catch=lambda f: None)
+    def demander():
+        demandes.append("entrer")
+        if accorder[0]:
+            page.fullscreenElement = page.documentElement
+            a_venir.append("fullscreenchange")
+        return promesse
+    def quitter():
+        demandes.append("sortir")
+        page.fullscreenElement = None
+        a_venir.append("fullscreenchange")
+        return promesse
+    page.documentElement, page.exitFullscreen = types.SimpleNamespace(requestFullscreen=demander), quitter
+    navigateur.keyboard = types.SimpleNamespace(lock=lambda: (demandes.append("lock"), promesse)[1],
+                                                unlock=lambda: demandes.append("unlock"))
+    changes = []
+    class Espion(QObject):
+        def eventFilter(self, o, e):
+            if e.type() == QEvent.Type.WindowStateChange:
+                changes.append(o.windowState().name)
+            return False
+    f = QMainWindow(); espion = Espion(); f.installEventFilter(espion)
+    def tour():
+        app.processEvents()
+        while a_venir:
+            evenement(a_venir.pop(0))
+        app.processEvents(); app.processEvents()
+    def etat(nom, ensemble=False):  # ensemble : l'écho de la plateforme hors écran peut rejouer un état posé à la main
+        tour()
+        print(nom, f.windowState().name, bool(f.windowFlags() & Qt.WindowType.FramelessWindowHint),
+              sorted(set(changes)) if ensemble else changes, demandes)
+        changes.clear(); demandes.clear()
+"""
+
+
+def test_plein_ecran_de_la_fenetre_principale_suit_le_navigateur():
+    """La première QMainWindow sans parent est sans cadre et maximisée ; ``showFullScreen`` ne la met en plein écran
+    qu'une fois le navigateur passé en plein écran ; une sortie par le navigateur (Échap) la rend maximisée par UN seul
+    ``WindowStateChange`` ; ``showNormal`` sort du plein écran des deux côtés et la laisse maximisée ; un état normal
+    ou un plein écran posé sans le navigateur revient à maximisée (W1284, 08/12/2026)."""
+    sortie = en_navigateur(textwrap.dedent(_PAGE_VIVANTE) + textwrap.dedent(_PLEIN_ECRAN) + textwrap.dedent("""
+        f.show(); etat("montrée")
+        f.showFullScreen(); etat("plein")
+        page.fullscreenElement = None; evenement("fullscreenchange"); etat("échap")
+        f.showFullScreen(); etat("replein")
+        f.showNormal(); etat("normale")
+        f.setWindowState(Qt.WindowState.WindowNoState); etat("état normal", True)
+        f.setWindowState(Qt.WindowState.WindowFullScreen); etat("état plein", True)
+    """))
+    assert sortie.splitlines()[-7:] == [
+        "montrée WindowMaximized True ['WindowMaximized'] []",
+        "plein WindowFullScreen True ['WindowFullScreen'] ['entrer', 'lock']",
+        "échap WindowMaximized True ['WindowMaximized'] ['unlock']",
+        "replein WindowFullScreen True ['WindowFullScreen'] ['entrer', 'lock']",
+        "normale WindowMaximized True ['WindowMaximized'] ['sortir', 'unlock']",
+        "état normal WindowMaximized True ['WindowMaximized', 'WindowNoState'] []",
+        "état plein WindowMaximized True ['WindowFullScreen', 'WindowMaximized'] []"]
+
+
+def test_plein_ecran_refuse_ne_passe_jamais_la_fenetre_en_plein_ecran():
+    """Hors d'un geste de l'utilisateur, le navigateur refuse le plein écran sans bruit : la fenêtre n'a jamais été
+    plein écran, aucun ``WindowStateChange`` ; montrée par ``showFullScreen`` seul, elle apparaît maximisée."""
+    sortie = en_navigateur(textwrap.dedent(_PAGE_VIVANTE) + textwrap.dedent(_PLEIN_ECRAN) + textwrap.dedent("""
+        accorder[0] = False
+        f.showFullScreen(); etat("refusé")
+        f.showFullScreen(); print(f.isFullScreen()); etat("refusé encore")
+    """))
+    assert sortie.splitlines()[-3:] == [
+        "refusé WindowMaximized True ['WindowMaximized'] ['entrer', 'lock']",
+        "False",
+        "refusé encore WindowMaximized True [] ['entrer', 'lock']"]
+
+
+def test_fenetre_secondaire_suit_l_intention_de_l_application():
+    """Une fenêtre de premier plan montrée par ``show`` couvre la page comme Qt-WASM le fait (il la met d'office en plein
+    écran), mais maximisée sans cadre, posés avant l'affichage, sans que le navigateur soit en plein écran ;
+    ``showMaximized`` lui fait occuper la page, sans cadre ; ``showNormal`` lui rend cadre et taille ; ``showFullScreen``
+    accordé puis Échap : maximisée, sans cadre, le navigateur quitté une fois pour toutes les fenêtres (W1284)."""
+    sortie = en_navigateur(textwrap.dedent(_PAGE_VIVANTE) + textwrap.dedent(_PLEIN_ECRAN) + textwrap.dedent("""
+        f.show(); etat("principale")
+        g = QMainWindow(); g.installEventFilter(espion)
+        def etat_g(nom):
+            tour()
+            print(nom, g.windowState().name, bool(g.windowFlags() & Qt.WindowType.FramelessWindowHint), changes, demandes)
+            changes.clear(); demandes.clear()
+        g.show(); etat_g("montrée")
+        g.showMaximized(); etat_g("page")
+        g.showNormal(); etat_g("normale")
+        g.showFullScreen(); etat_g("plein")
+        page.fullscreenElement = None; evenement("fullscreenchange"); etat_g("échap")
+        print(f.windowState().name)
+        h = QMainWindow(); h.setWindowState(Qt.WindowState.WindowFullScreen)  # le plein écran d'office de Qt-WASM
+        h.show(); tour()
+        print("d'office", h.windowState().name, bool(h.windowFlags() & Qt.WindowType.FramelessWindowHint), demandes)
+    """))
+    assert sortie.splitlines()[-7:] == [
+        "montrée WindowMaximized True ['WindowMaximized'] []",
+        "page WindowMaximized True [] []",
+        "normale WindowNoState False ['WindowNoState'] []",
+        "plein WindowFullScreen True ['WindowMaximized', 'WindowFullScreen'] ['entrer', 'lock']",
+        "échap WindowMaximized True ['WindowMaximized'] ['unlock']",
+        "WindowMaximized",
+        "d'office WindowMaximized True []"]
+
+
+def test_dialogue_menu_et_outil_restent_a_leur_taille():
+    """Le plein écran d'office de Qt-WASM ne devient « couvrir la page » que pour une fenêtre de premier plan
+    (``Qt.Window``) : un dialogue non modal montré par ``show()``, un menu, une fenêtre ``Qt.Tool`` restent à leur
+    taille, avec leur cadre, même mis en plein écran avant d'être montrés (W1284)."""
+    sortie = en_navigateur(textwrap.dedent(_PAGE_VIVANTE) + textwrap.dedent(_PLEIN_ECRAN) + textwrap.dedent("""
+        from qtpy6.QtWidgets import QDialog, QMenu, QWidget
+        f.show(); tour()
+        familles = (("dialogue", QDialog(f)), ("menu", QMenu(f)), ("outil", QWidget(f, Qt.WindowType.Tool)))
+        for nom, w in familles:
+            w.show(); tour()
+            print(nom, w.windowState().name, bool(w.windowFlags() & Qt.WindowType.FramelessWindowHint))
+            w.close()
+        for nom, w in familles:
+            w.setWindowState(Qt.WindowState.WindowFullScreen)  # le plein écran d'office de Qt-WASM
+            w.show(); tour()
+            print(nom, "d'office", w.windowState().name, bool(w.windowFlags() & Qt.WindowType.FramelessWindowHint))
+            w.close()
+    """))
+    assert sortie.splitlines()[-6:] == [
+        "dialogue WindowNoState False", "menu WindowNoState False", "outil WindowNoState False",
+        "dialogue d'office WindowFullScreen False", "menu d'office WindowFullScreen False",
+        "outil d'office WindowFullScreen False"]
+
+
 def test_la_page_qui_part_appelle_ses_slots_sur_place():
     """Un slot reporté à la tâche suivante (``_relayer``) ne passe jamais quand la page part : après ``pagehide``, aucune
     tâche n'est promise. Dès ``pagehide`` et jusqu'à ``pageshow``, les slots passent donc sur place, ceux d'``aboutToQuit``

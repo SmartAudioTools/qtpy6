@@ -231,17 +231,33 @@ Le plus souvent rien : `construire` et le script tel quel. Ce qui reste différe
    Symbols 2 font 134 Kio).
 7. **Le doigt** : `tactile.activer_au_doigt()` avant les widgets (`activer()` si `detecte()`, sinon au lever du premier doigt), `defiler_au_doigt` sur les zones défilantes, `Rangee` là où
    une barre de boutons imposerait sa largeur à la fenêtre.
-8. **La fenêtre principale occupe toute la page, sans rien à écrire** : `application()` y remet en plein écran la première
-   QMainWindow sans parent, à chaque `show`/changement d'état (`_plein_ecran`, 12/10/2026) — une fenêtre Qt-WASM
-   ordinaire a une barre de titre dessinée par Qt, que l'utilisateur peut déplacer, réduire et fermer. Un
-   `show_full_screen()` explicite reste sans dommage ; une application dont la fenêtre principale n'est pas une
-   QMainWindow l'appelle encore elle-même. **Plusieurs fenêtres de premier plan s'empilent comme sur le bureau** :
-   une seconde `QMainWindow`, fille de la principale (`Qt.WindowType.Window`) ou sans parent, occupe elle aussi toute
-   la page, au-dessus ; fermée, celle d'en dessous revient, ni détruite ni redimensionnée (Firefox et Chromium,
-   07/12/2026, `essais/pile_fenetres/page.py`, sonde `--pilote` : `topLevelAt` au milieu de la page, géométrie pleine page
-   de chacune, `frameGeometry` égale à `geometry`, donc ni cadre ni barre de titre, et un vrai clic puis de vraies touches
-   arrivent au champ de la fenêtre du dessus, à chaque étape). Rien à écrire pour ouvrir une fenêtre de plus : la même
-   ligne qu'en natif.
+8. **Chaque fenêtre de premier plan dit dans le navigateur ce qu'elle dit sur le bureau, sans rien à écrire**
+   (`_plein_ecran`, W1284, 08/12/2026) : l'état demandé par l'application est son intention, traduite à la page.
+   `showMaximized()` = occuper la page : sans cadre (une fenêtre Qt-WASM ordinaire a une barre de titre dessinée par
+   Qt, que l'utilisateur peut déplacer, réduire et fermer), maximisée, elle couvre tout le canevas, exactement comme
+   plein écran (Firefox et Chromium, 08/12/2026). `showFullScreen()` = plein écran du NAVIGATEUR (et le clavier, Chrome
+   et Edge) : la fenêtre occupe la page et ne devient plein écran pour Qt qu'une fois la page passée en plein écran
+   (geste de l'utilisateur requis, sinon refus sans bruit et aucun changement d'état) ; Échap la rend maximisée par un
+   seul `WindowStateChange`, comme un gestionnaire de fenêtres ; `showMaximized()`/`showNormal()` sortent du plein écran
+   du navigateur. `show()` = ce que Qt-WASM en fait : une fenêtre de premier plan couvre la page (Qt-WASM la met d'office
+   en plein écran ; qtpy6 la montre maximisée sans cadre, même géométrie, état vrai, posés avant l'affichage : elle
+   est active, `isActiveWindow()`, `focusWidget()` et ses raccourcis de fenêtre justes) ; dialogue, outil, menu et
+   infobulle gardent leur taille ; `showNormal()` lui rend sa taille et
+   son cadre. `isFullScreen()` dit donc la vérité, et `applicationStateChanged` dit si la page a le focus.
+   **La fenêtre principale** (la première `QMainWindow` sans parent) occupe la page même par `show()` ou
+   `showNormal()` : Spyder passe par `show`, `showMaximized`, `setWindowState` et `showNormal` selon sa configuration,
+   et un `setWindowState`, `restoreGeometry` ou `restoreState` qui la rendrait flottante est rattrapé. Le filtre
+   d'événements de TOUTE l'application qui la cherche s'ôte dès qu'elle est trouvée (W577 : un appel Python par
+   événement, 40 463 au démarrage de SmartPythonEditor, 1,7 s profilées) ; ensuite seules les fenêtres qui occupent la
+   page portent un filtre. Limite : les doublures sont celles de `QWidget.show*` ; une fenêtre montrée par
+   `setVisible(True)` (ou par le C++ de Qt) n'y passe pas et garde le plein écran d'office de Qt-WASM (`isFullScreen()`
+   vrai à tort), sauf la principale, rattrapée par son filtre. **Plusieurs fenêtres de premier plan s'empilent comme sur
+   le bureau** : une seconde `QMainWindow`, fille de la principale (`Qt.WindowType.Window`) ou sans parent, occupe elle
+   aussi toute la page, au-dessus ; fermée, celle d'en dessous revient, ni détruite ni redimensionnée (Firefox et
+   Chromium, 07/12/2026 puis 08/12/2026 après `_plein_ecran`, `essais/pile_fenetres/page.py`, sonde `--pilote` :
+   `topLevelAt` au milieu de la page, géométrie pleine page de chacune, `frameGeometry` égale à `geometry`, donc ni
+   cadre ni barre de titre, et un vrai clic puis de vraies touches arrivent au champ de la fenêtre du dessus, à chaque
+   étape). Rien à écrire pour ouvrir une fenêtre de plus : la même ligne qu'en natif.
 9. **PyQt6 sous le capot** : qtpy6 traduit l'API, mais pas ce que PyQt6 ne fait pas. Pas d'arguments nommés de propriétés
    dans les constructeurs (`QPlainTextEdit(read_only=True)` échoue : setters), et une méthode redéfinie en Python se
    teste en camelCase (`heightForWidth`) — l'appel snake_case tombe sur la méthode de base C++.

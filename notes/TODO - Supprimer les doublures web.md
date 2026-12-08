@@ -33,3 +33,10 @@ Mo téléchargés), et que perd-on ? Rendu : une note `notes/AAAA-MM-JJ - Suppre
 - [ ] Sélecteurs de fichiers : le navigateur rend un contenu, pas un chemin.
 Pour ceux-là, « même comportement » ne peut venir que de la doublure : l'objectif devient de réduire les écarts
 observables, mesurés, et de les lister.
+
+## 4. Limites connues des doublures existantes
+- [ ] **`setVisible(True)` contourne les doublures de `QWidget.show*`** (`_plein_ecran`, W1284, 08/12/2026) : une
+  fenêtre de premier plan montrée ainsi (ou par le C++ de Qt) garde le plein écran que Qt-WASM lui donne d'office,
+  `isFullScreen()` vrai alors que le navigateur ne l'est pas ; seule la fenêtre principale est rattrapée (par son
+  filtre). Piste : doubler aussi `setVisible` (appel Python par affichage de widget, à mesurer contre W577), ou
+  corriger l'état par défaut dans Qt-WASM (`QWasmIntegration::defaultWindowState`, nom non vérifié dans les sources). Mesure : `essais/pile_fenetres`.

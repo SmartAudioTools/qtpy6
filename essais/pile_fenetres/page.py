@@ -15,7 +15,7 @@ import sys
 import time
 import traceback
 
-from qtpy6 import QtCore, QtWidgets
+from qtpy6 import QtCore, QtGui, QtWidgets
 from qtpy6.web import application
 
 WEB = sys.platform == "emscripten"  # instrumentation : l'état de la page pour la sonde
@@ -24,6 +24,7 @@ if WEB:
 T0 = time.monotonic()
 ERREURS = []
 ECARTS = []
+RACCOURCIS = []
 
 
 def note(texte):
@@ -58,6 +59,9 @@ def fenetre(nom, parent=None):
     corps.setStyleSheet("font-size: 40px; background: %s" % ("#cde" if parent is None else "#edc"))
     pile.addWidget(etiquette)
     CHAMPS[nom] = QtWidgets.QLineEdit()
+    CHAMPS[nom].setObjectName("champ_" + nom)
+    raccourci = QtGui.QShortcut(QtGui.QKeySequence("Ctrl+F"), f)  # contexte fenêtre (défaut) : la fenêtre active seule
+    raccourci.activated.connect(lambda: RACCOURCIS.append(nom))
     pile.addWidget(CHAMPS[nom])
     f.setCentralWidget(corps)
     f.resize(400, 300)
@@ -86,6 +90,54 @@ def releve(etape, attendue):
         ECARTS.append(f"{etape} : principale redimensionnée {principale.geometry()}")
     note(f"{etape} : au milieu {nom} ; active {app.activeWindow() and app.activeWindow().objectName()} ; "
          + " ; ".join(details))
+
+
+def activite(nom, suite):
+    """W1284 : juste après ``show()``, la fenêtre est-elle active pour Qt (``isActiveWindow``, ``focusWidget``,
+    ``focusWindow``), et un raccourci Ctrl+F de contexte fenêtre lui arrive-t-il, AVANT tout clic ?"""
+    f = {"fille": fille, "seconde": seconde}[nom]
+    fenetre_focus = QtGui.QGuiApplication.focusWindow()
+    note(f"{nom} activité : isActiveWindow {f.isActiveWindow()} ; focusWidget "
+         f"{app.focusWidget() and app.focusWidget().objectName()!r} ; focusWindow {fenetre_focus and fenetre_focus.title()!r}")
+    if not f.isActiveWindow():
+        ECARTS.append(f"{nom} pas active après show")
+    if not WEB:
+        suite()
+        return
+    js.window.touche = "f"
+
+    def vu():
+        note(f"raccourci Ctrl+F : reçu par {RACCOURCIS}")
+        if RACCOURCIS[-1:] != [nom]:
+            ECARTS.append(f"raccourci Ctrl+F de {nom} : reçu par {RACCOURCIS}")
+        suite()
+    geste("raccourci", lambda: QtCore.QTimer.singleShot(500, vu))
+
+
+def familles(suite):
+    """W1284 : un dialogue non modal (``show``), un menu (``popup``), une infobulle et une fenêtre ``Qt.Tool`` restent à
+    leur taille, flottants : jamais maximisés ni plein écran."""
+    dialogue = QtWidgets.QDialog(principale)
+    dialogue.resize(300, 200)
+    menu = QtWidgets.QMenu(principale)
+    menu.addAction("une action")
+    outil = QtWidgets.QWidget(principale, QtCore.Qt.WindowType.Tool)
+    outil.resize(250, 150)
+    dialogue.show()
+    menu.popup(principale.geometry().center())
+    outil.show()
+    QtWidgets.QToolTip.showText(principale.geometry().center(), "infobulle", principale)
+
+    def relever():
+        bulles = [w for w in app.topLevelWidgets() if w.inherits("QTipLabel") and w.isVisible()]
+        for nom, w in (("dialogue", dialogue), ("menu", menu), ("outil", outil)) + tuple(("infobulle", b) for b in bulles):
+            g = w.geometry()
+            note(f"famille {nom} : état {w.windowState().name} {g.width()}x{g.height()} visible {w.isVisible()}")
+            if w.windowState() & (QtCore.Qt.WindowState.WindowMaximized | QtCore.Qt.WindowState.WindowFullScreen):
+                ECARTS.append(f"{nom} {w.windowState().name}")
+        menu.close(); dialogue.close(); outil.close(); QtWidgets.QToolTip.hideText()
+        suite()
+    QtCore.QTimer.singleShot(1500, relever)
 
 
 def taper(texte, nom, suite):
@@ -145,7 +197,8 @@ def etape2():
     releve("principale seule", "principale")
     fille = fenetre("fille", principale)
     fille.show()
-    QtCore.QTimer.singleShot(1500, lambda: (releve("fille ouverte", "fille"), taper("abc", "fille", etape3)))
+    QtCore.QTimer.singleShot(1500, lambda: (releve("fille ouverte", "fille"),
+                                            activite("fille", lambda: taper("abc", "fille", etape3))))
 
 
 def etape3():
@@ -162,8 +215,7 @@ def etape4():
 
 def etape5():
     releve("seconde sans parent ouverte", "seconde")
-    seconde.close()
-    QtCore.QTimer.singleShot(1500, fin)
+    activite("seconde", lambda: (seconde.close(), QtCore.QTimer.singleShot(1500, lambda: familles(fin))))
 
 
 def fin():

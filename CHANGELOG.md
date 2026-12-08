@@ -2,6 +2,14 @@
 
 ## Non publié
 
+- Dans le navigateur, chaque fenêtre de premier plan suit l'intention de l'application : `showMaximized()` occupe la
+  page (sans cadre, maximisée), `showFullScreen()` demande le plein écran du navigateur et ne passe la fenêtre en plein
+  écran qu'une fois accordé (une demande refusée hors geste de l'utilisateur ne change plus son état), Échap la rend
+  maximisée par un `WindowStateChange` au lieu de la laisser « plein écran » pour Qt ; `show()` couvre la page en
+  maximisée (Qt-WASM la mettait d'office en plein écran). `isFullScreen()` dit donc la vérité, et une application suit
+  les sorties de plein écran par `changeEvent`, comme sur un bureau. Le filtre d'événements de toute l'application ne
+  sert plus qu'à trouver la fenêtre principale (W577). Limite : une fenêtre montrée par `setVisible(True)` garde le
+  plein écran d'office de Qt-WASM (SmartTeacher, W1284, 08/12/2026).
 - La doublure `QPropertyAnimation` suit ses changements d'état par la virtuelle `updateState`, et non plus par un slot
   Python branché sur son propre `stateChanged`. Qt émet ce signal même quand le ramasse-miettes a déjà libéré l'objet
   Python (une cible détruite arrête l'animation en marche) : « Slot 'QPropertyAnimation::' not found. », 1 passe sur
