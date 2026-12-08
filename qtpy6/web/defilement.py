@@ -86,6 +86,14 @@ class ZoneDefilante(QScrollArea):
             return
         bande = abs(self._dy)
         _salir(vue, QRect(0, 0 if self._dy > 0 else vue.height() - bande, vue.width(), bande))
+        # ce qui flotte sur le viewport sans défiler (un enfant du viewport autre que le contenu : la barre de boutons qui
+        # suit l'éditeur de SmartTeacher) est décalé avec les lignes : sa place repeinte, et celle où son image tombe
+        # (le professeur, 08/12/2026, [SE-23] : « barre d'outils qui s'affiche plusieurs fois, certainement à cause d'un
+        # fond qui ne se redessine pas »)
+        for enfant in vue.children():
+            if isinstance(enfant, QWidget) and enfant is not contenu and not enfant.isWindow() and enfant.isVisible():
+                _salir(vue, enfant.geometry())
+                _salir(vue, enfant.geometry().translated(0, self._dy))
 
     def _poser(self, dy):
         """``_dy``, et la zone inscrite au relais tant qu'il est non nul : seules celles-là y sont visitées."""

@@ -65,3 +65,31 @@ def test_salir_un_enfant_dont_update_n_a_pas_d_argument(app):
     parent.show()
     defilement._salir(parent, QRect(0, 0, 100, 100))  # levait TypeError
     parent.close()
+
+
+def test_ce_qui_flotte_sur_le_viewport_est_repeint(app, monkeypatch):
+    """Un enfant du viewport autre que le contenu (la barre de boutons qui suit l'éditeur de SmartTeacher) ne défile
+    pas, mais ses pixels sont décalés avec les lignes : sa place et celle où son image tombe sont à repeindre ([SE-23],
+    08/12/2026, barre absente ou répétée dans le navigateur)."""
+    from qtpy6.QtCore import QRect
+    from qtpy6.QtWidgets import QWidget
+
+    monkeypatch.setattr(defilement, "navigateur", lambda: True)
+    monkeypatch.setattr(defilement, "ACTIF", True)
+    monkeypatch.setattr(defilement._Relais, "installer", classmethod(lambda cls: None))
+    salis = []
+    monkeypatch.setattr(defilement, "_salir", lambda widget, rect: salis.append((widget, QRect(rect))))
+    zone = defilement.ZoneDefilante()
+    zone.setWidget(QLabel("\n".join(map(str, range(200)))))
+    zone.resize(200, 200)
+    barre = QWidget(zone.viewport())
+    barre.setGeometry(100, 0, 60, 30)
+    zone.show()
+    barre.show()
+    app.processEvents()
+    zone.verticalScrollBar().setValue(20)
+    vue = zone.viewport()
+    assert (vue, QRect(100, 0, 60, 30)) in salis
+    assert (vue, QRect(100, -20, 60, 30)) in salis or (vue, QRect(100, 20, 60, 30)) in salis
+    zone._poser(0)
+    zone.close()
