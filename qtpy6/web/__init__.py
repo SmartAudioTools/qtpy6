@@ -10,6 +10,7 @@ charge ce nom, sans rien à importer d'ici :
     QtPdf.QPdfDocument, QtPdfWidgets.QPdfView  pdf.js dans un <div> de la page calé sur le widget (``pdf``)
     QGuiApplication.applicationState(Changed)  la page visible, sans le focus, cachée, quittée (``_etat_de_la_page``)
     QCoreApplication.aboutToQuit     la page quittée pour de bon (``pagehide`` hors cache de pages)
+    QWidget.closeEvent               l'onglet qu'on ferme : refusé (``ignore()``), le navigateur demande de confirmer
     QCoreApplication.arguments()     les paramètres de l'adresse en options (``?essai=3`` : ``--essai=3``)
     QProcess.startDetached(l'application, options)   la page rouverte à l'adresse de ces options (une relance)
     QtNetwork.QNetworkInformation    la joignabilité de ``navigator.onLine`` et ses changements (``reseau_web``)
@@ -249,15 +250,22 @@ def _etat_de_la_page(app):
         fenêtre réduite), ``ApplicationInactive`` visible sans le focus, ``ApplicationActive`` visible avec, et
         ``ApplicationSuspended`` quand la page part (``pagehide``) : sauver son état, elle peut être tuée sans autre avis ;
       - ``aboutToQuit`` quand la page part pour de bon (``pagehide`` hors cache de retour arrière) ;
+      - ``closeEvent`` des fenêtres de premier plan visibles avant la fermeture de l'onglet (``beforeunload``) : une
+        fenêtre qui l'ignore (``evenement.ignore()``, ou un filtre qui le refuse) fait demander au navigateur « Quitter la
+        page ? », comme un éditeur refuse sa fermeture sur un bureau. Comme sur un bureau, ``QEvent.Close`` n'est qu'une
+        demande : la fenêtre n'est fermée qu'acceptée et cachée (``QEvent.Hide``) ; ici elle ne se cache pas, la page part
+        ou reste. Un filtre qui tenait ``Close`` pour la fermeture retirait la copie de SmartTeacher même quand l'élève
+        reste (sonde ``quitter_annule``, W1284).
     de ``pagehide`` à ``pageshow``, les slots passent sur place (``bloquant._partante``) : reportés à la tâche suivante,
-    ils ne passeraient jamais, ni ceux de ces signaux ni ceux qu'un écouteur de la page émet après.
-    Pas de ``closeEvent`` à ``beforeunload`` : un filtre qui voit ``QEvent.Close`` tient la fenêtre pour fermée, or la page
-    peut rester (« Quitter la page ? », « Rester ») ; envoyé, il retirait la copie ouverte de SmartTeacher de son pont, qui
-    ne demandait plus de garder la page pour une copie rendue pas encore envoyée (sonde ``quitter_annule``, W1284)."""
+    ils ne passeraient jamais, ni ceux de ces signaux ni ceux qu'un écouteur de la page émet après. De même pendant les
+    ``closeEvent`` de ``beforeunload`` : Chromium décharge la page sans rendre la main à la tâche suivante, et le signal
+    qu'un ``closeEvent`` émet (SmartTeacher : ``enregistree`` du lecteur, qui range la copie) restait sans effet, la
+    réponse perdue 15 fois sur 20 (sonde ``fermer_onglet`` de SmartTeacher sous QtWebEngine, W1284, 08/12/2026)."""
     import js  # noqa: PLC0415 - voir la docstring du module
     from pyodide.ffi import create_proxy  # noqa: PLC0415
     from qtpy6.QtCore import Qt  # noqa: PLC0415
-    from qtpy6.QtGui import QGuiApplication  # noqa: PLC0415
+    from qtpy6.QtGui import QCloseEvent, QGuiApplication  # noqa: PLC0415
+    from qtpy6.QtWidgets import QApplication  # noqa: PLC0415
 
     from . import bloquant  # noqa: PLC0415
 
@@ -280,6 +288,21 @@ def _etat_de_la_page(app):
         if not getattr(evenement, "persisted", False):
             app.aboutToQuit.emit()
 
+    def fermee(evenement):
+        refus, avant = False, bloquant._partante
+        bloquant._partante = True  # la page peut partir sans autre tâche : les slots de ces closeEvent, sur place
+        try:
+            for fenetre in QApplication.topLevelWidgets():
+                if fenetre.isVisible():
+                    demande = QCloseEvent()
+                    QApplication.sendEvent(fenetre, demande)
+                    refus = refus or not demande.isAccepted()
+        finally:
+            bloquant._partante = avant
+        if refus:
+            evenement.preventDefault()
+            evenement.returnValue = ""
+
     etat[0] = lu()
     QGuiApplication.applicationState = staticmethod(lambda: etat[0])
     revue = create_proxy(lambda *_: poser(lu()))
@@ -292,6 +315,7 @@ def _etat_de_la_page(app):
 
     js.window.addEventListener("pageshow", create_proxy(revenue))
     js.window.addEventListener("pagehide", create_proxy(quittee))
+    js.window.addEventListener("beforeunload", create_proxy(fermee))
 
 
 def _garder_le_focus():

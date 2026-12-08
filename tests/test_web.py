@@ -152,6 +152,36 @@ def test_la_page_qui_part_appelle_ses_slots_sur_place():
     assert sortie.splitlines()[-3:] == ["[] 1", "['aboutToQuit', 'rangée', 'rangée'] 0", "1"]
 
 
+def test_fermer_l_onglet_passe_par_close_event():
+    """Avant la fermeture de l'onglet, chaque fenêtre visible reçoit ``closeEvent`` ; une seule qui l'ignore fait demander
+    « Quitter la page ? » (``preventDefault``), comme un éditeur qui refuse sa fermeture sur un bureau. Les slots d'un
+    signal émis dans ``closeEvent`` passent sur place : Chromium peut décharger la page sans autre tâche (SmartTeacher,
+    ``enregistree`` du lecteur, la réponse perdue, sonde ``fermer_onglet`` sous QtWebEngine, W1284) ; après, ils sont
+    de nouveau reportés (l'élève a pu rester)."""
+    sortie = en_navigateur(textwrap.dedent(_PAGE_VIVANTE) + textwrap.dedent("""
+        from qtpy6.QtCore import Signal
+        from qtpy6.QtWidgets import QWidget
+        reportes = []
+        bloquant._pyodide_plus_tard = reportes.append  # la page part : la tâche suivante ne viendra peut-être pas
+        class Fenetre(QWidget):
+            garder = False
+            enregistree = Signal()
+            def closeEvent(self, e):
+                print("closeEvent")
+                self.enregistree.emit()
+                e.ignore() if self.garder else e.accept()
+        f = Fenetre(); f.show()
+        f.enregistree.connect(lambda: print("rangée"))
+        cachee = Fenetre(); cachee.garder = True
+        print(evenement("beforeunload").empeche)
+        f.garder = True
+        print(evenement("beforeunload").empeche, f.isVisible())
+        f.enregistree.emit()
+        print(len(reportes))
+    """))
+    assert sortie.splitlines()[-7:] == ["closeEvent", "rangée", "False", "closeEvent", "rangée", "True True", "1"]
+
+
 def test_information_reseau_suit_la_page():
     """``QNetworkInformation`` sans backend dans Qt-WASM : ``navigator.onLine`` et ``online``/``offline``, même code qu'en
     natif (``loadDefaultBackend``, ``instance``, ``reachabilityChanged``)."""
