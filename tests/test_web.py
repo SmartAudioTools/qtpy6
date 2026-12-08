@@ -58,7 +58,8 @@ def test_application_persistant_dans_le_navigateur():
                                    mount=lambda type_, options, chemin: montages.append((options.autoPersist, chemin)),
                                    syncfs=lambda peupler, rappel: rappel())
         sys.modules["pyodide_js"] = types.SimpleNamespace(FS=fs)
-        sys.modules["js"] = types.SimpleNamespace(document=types.SimpleNamespace(addEventListener=lambda *a: None),
+        sys.modules["js"] = types.SimpleNamespace(document=types.SimpleNamespace(addEventListener=lambda *a: None, hidden=False, hasFocus=lambda: True), location=types.SimpleNamespace(search=""),
+                                                  window=types.SimpleNamespace(addEventListener=lambda *a: None),
                                                   setInterval=lambda *a: 0, Function=types.SimpleNamespace(new=lambda *a: lambda *b: types.SimpleNamespace(attendre=lambda f: None, poser=lambda *c: False)),
                                                   Object=types.SimpleNamespace(new=types.SimpleNamespace), navigator=types.SimpleNamespace())
         sys.modules["pyodide"], sys.modules["pyodide.ffi"] = types.ModuleType("pyodide"), types.SimpleNamespace(create_proxy=lambda f: f, create_once_callable=lambda f: f)
@@ -74,6 +75,105 @@ def test_application_persistant_dans_le_navigateur():
     assert sortie.splitlines()[-1] == "[(True, '/tmp/eleve')]"  # après la ligne de taille du montage
 
 
+# Une page doublée qui garde ses écouteurs (``ecouteurs[nom]``) et dont l'état se pose (``page.hidden``, ``page.focus``,
+# ``navigateur.onLine``) : la vie de la page que les doublures rendent en signaux de Qt (``_etat_de_la_page``,
+# ``reseau_web.QNetworkInformation``).
+_PAGE_VIVANTE = """
+    import types
+    ecouteurs = {}
+    ecouter = lambda nom, f, *a: ecouteurs.setdefault(nom, []).append(f)
+    page = types.SimpleNamespace(addEventListener=ecouter, hidden=False, focus=True)
+    page.hasFocus = lambda: page.focus
+    navigateur, adresse = types.SimpleNamespace(onLine=True), types.SimpleNamespace(search="?essai=3&plein")
+    sys.modules["js"] = types.SimpleNamespace(document=page, window=types.SimpleNamespace(addEventListener=ecouter),
+                                              navigator=navigateur, location=adresse, setInterval=lambda *a: 0,
+                                              Function=types.SimpleNamespace(new=lambda *a: lambda *b: types.SimpleNamespace(attendre=lambda f: None, poser=lambda *c: False)),
+                                              Object=types.SimpleNamespace(new=types.SimpleNamespace))
+    sys.modules["pyodide"], sys.modules["pyodide.ffi"] = types.ModuleType("pyodide"), types.SimpleNamespace(create_proxy=lambda f: f, create_once_callable=lambda f: f)
+    def evenement(nom, **champs):
+        e = types.SimpleNamespace(empeche=False, returnValue=None, **champs)
+        e.preventDefault = lambda: setattr(e, "empeche", True)
+        for f in ecouteurs.get(nom, []):
+            f(e)
+        return e
+    from qtpy6.web import application, bloquant
+    bloquant._pyodide_plus_tard = lambda tache: tache()  # sans boucle de page ici, un slot reporté passe aussitôt
+    app = application()
+"""
+
+
+def test_etat_de_l_application_suit_la_page():
+    """Qt-WASM n'émet pas ``applicationStateChanged`` : la page cachée, sans le focus, revenue, puis quittée le donne,
+    une fois par changement, et ``applicationState()`` le relit ; ``aboutToQuit`` part au départ pour de bon seulement."""
+    sortie = en_navigateur(textwrap.dedent(_PAGE_VIVANTE) + textwrap.dedent("""
+        from qtpy6.QtGui import QGuiApplication
+        vus = []
+        app.applicationStateChanged.connect(lambda s: vus.append(s.name))
+        app.aboutToQuit.connect(lambda: vus.append("aboutToQuit"))
+        print(QGuiApplication.applicationState().name)
+        page.hidden = True; evenement("visibilitychange"); evenement("visibilitychange")
+        page.hidden, page.focus = False, False; evenement("visibilitychange")
+        page.focus = True; evenement("focus")
+        evenement("pagehide", persisted=True)
+        evenement("pageshow")
+        evenement("pagehide", persisted=False)
+        print(vus, QGuiApplication.applicationState().name)
+    """))
+    assert sortie.splitlines()[-2:] == [
+        "ApplicationActive",
+        "['ApplicationHidden', 'ApplicationInactive', 'ApplicationActive', 'ApplicationSuspended', 'ApplicationActive', "
+        "'ApplicationSuspended', 'aboutToQuit'] ApplicationSuspended"]
+
+
+def test_fermer_l_onglet_passe_par_close_event():
+    """Avant la fermeture de l'onglet, chaque fenêtre visible reçoit ``closeEvent`` ; une seule qui l'ignore fait demander
+    « Quitter la page ? » (``preventDefault``), comme un éditeur qui refuse sa fermeture sur un bureau."""
+    sortie = en_navigateur(textwrap.dedent(_PAGE_VIVANTE) + textwrap.dedent("""
+        from qtpy6.QtWidgets import QWidget
+        class Fenetre(QWidget):
+            garder = False
+            def closeEvent(self, e):
+                print("closeEvent")
+                e.ignore() if self.garder else e.accept()
+        f = Fenetre(); f.show()
+        cachee = Fenetre(); cachee.garder = True
+        print(evenement("beforeunload").empeche)
+        f.garder = True
+        print(evenement("beforeunload").empeche, f.isVisible())
+    """))
+    assert sortie.splitlines()[-4:] == ["closeEvent", "False", "closeEvent", "True True"]
+
+
+def test_information_reseau_suit_la_page():
+    """``QNetworkInformation`` sans backend dans Qt-WASM : ``navigator.onLine`` et ``online``/``offline``, même code qu'en
+    natif (``loadDefaultBackend``, ``instance``, ``reachabilityChanged``)."""
+    sortie = en_navigateur(textwrap.dedent(_PAGE_VIVANTE) + textwrap.dedent("""
+        from qtpy6.QtNetwork import QNetworkInformation
+        print(QNetworkInformation.instance(), QNetworkInformation.loadDefaultBackend())
+        info = QNetworkInformation.instance()
+        vus = []
+        info.reachabilityChanged.connect(lambda r: vus.append(r.name))
+        navigateur.onLine = False; evenement("offline"); evenement("offline")
+        navigateur.onLine = True; evenement("online")
+        print(vus, info.reachability().name, info is QNetworkInformation.instance())
+    """))
+    assert sortie.splitlines()[-2:] == ["None True", "['Disconnected', 'Online'] Online True"]
+
+
+def test_adresse_de_la_page_en_arguments_et_relance():
+    """``?essai=3&plein`` arrive dans ``QCoreApplication.arguments()`` comme ``--essai=3 --plein`` sur un bureau ;
+    ``QProcess.startDetached`` de l'application elle-même rouvre la page à l'adresse de ses options, d'un autre
+    programme il échoue (un navigateur ne lance rien de détaché)."""
+    sortie = en_navigateur(textwrap.dedent(_PAGE_VIVANTE) + textwrap.dedent("""
+        from qtpy6.QtCore import QProcess
+        print(app.arguments()[1:])
+        print(QProcess.startDetached("autre", ["--essai=4"]), adresse.search)
+        print(QProcess.startDetached(app.applicationFilePath(), ["script.py", "--essai=4", "--section=Réseaux sociaux", "--plein"]), adresse.search)
+    """))
+    assert sortie.splitlines()[-3:] == ["['--essai=3', '--plein']", "(False, 0) ?essai=3&plein",
+                                        "(True, 0) ?essai=4&section=R%C3%A9seaux+sociaux&plein="]
+
+
 # La page doublée (inerte) et un dossier persistant ``P`` monté par ``application`` ; ``H`` : la maison volatile de
 # Pyodide (/home/pyodide), sans variable XDG, comme dans le navigateur. Le montage lui-même est éprouvé au-dessus.
 _PAGE_PERSISTANTE = """
@@ -82,7 +182,8 @@ _PAGE_PERSISTANTE = """
     os.environ["HOME"] = H
     for v in ("XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR"):
         os.environ.pop(v, None)
-    sys.modules["js"] = types.SimpleNamespace(document=types.SimpleNamespace(addEventListener=lambda *a: None),
+    sys.modules["js"] = types.SimpleNamespace(document=types.SimpleNamespace(addEventListener=lambda *a: None, hidden=False, hasFocus=lambda: True), location=types.SimpleNamespace(search=""),
+                                                  window=types.SimpleNamespace(addEventListener=lambda *a: None),
                                               setInterval=lambda *a: 0, Function=types.SimpleNamespace(new=lambda *a: lambda *b: types.SimpleNamespace(attendre=lambda f: None, poser=lambda *c: False)),
                                               Object=types.SimpleNamespace(new=types.SimpleNamespace), navigator=types.SimpleNamespace())
     sys.modules["pyodide"], sys.modules["pyodide.ffi"] = types.ModuleType("pyodide"), types.SimpleNamespace(create_proxy=lambda f: f, create_once_callable=lambda f: f)
@@ -1274,7 +1375,8 @@ def test_police_fixe_dans_le_navigateur():
     sortie = en_navigateur(f"""
         import types
         # application() branche Ctrl+V sur la page (_coller) : js et pyodide.ffi réduits à ce qu'il en touche
-        sys.modules["js"] = types.SimpleNamespace(document=types.SimpleNamespace(addEventListener=lambda *a: None),
+        sys.modules["js"] = types.SimpleNamespace(document=types.SimpleNamespace(addEventListener=lambda *a: None, hidden=False, hasFocus=lambda: True), location=types.SimpleNamespace(search=""),
+                                                  window=types.SimpleNamespace(addEventListener=lambda *a: None),
                                                   setInterval=lambda *a: 0,  # la pompe de QtCore, inerte ici
                                                   Function=types.SimpleNamespace(new=lambda *a: lambda *b: types.SimpleNamespace(attendre=lambda f: None, poser=lambda *c: False)))  # _dessiner_aussitot
         sys.modules["pyodide"], sys.modules["pyodide.ffi"] = types.ModuleType("pyodide"), types.SimpleNamespace(create_proxy=lambda f: f)
@@ -1298,7 +1400,8 @@ def test_coller_passe_par_qt():
         import types
         ecouteurs = {}
         sys.modules["js"] = types.SimpleNamespace(
-            document=types.SimpleNamespace(addEventListener=lambda nom, f, *a: ecouteurs.setdefault(nom, f)),
+            document=types.SimpleNamespace(addEventListener=lambda nom, f, *a: ecouteurs.setdefault(nom, f), hidden=False, hasFocus=lambda: True), location=types.SimpleNamespace(search=""),
+            window=types.SimpleNamespace(addEventListener=lambda *a: None),
             setInterval=lambda *a: 0, Function=types.SimpleNamespace(new=lambda *a: lambda *b: types.SimpleNamespace(attendre=lambda f: None, poser=lambda *c: False)))
         sys.modules["pyodide"], sys.modules["pyodide.ffi"] = types.ModuleType("pyodide"), types.SimpleNamespace(create_proxy=lambda f: f)
         from qtpy6.QtCore import QEvent, QObject

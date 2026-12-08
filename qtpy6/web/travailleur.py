@@ -42,7 +42,7 @@ import sys
 import tempfile
 import zipfile
 
-from qtpy6.QtCore import QObject, QTimer, Signal  # QtCore en cours de chargement : il importe ce module pour QProcess
+from qtpy6.QtCore import QCoreApplication, QObject, QTimer, Signal  # QtCore en cours de chargement : il importe ce module pour QProcess
 from qtpy6.web.preambule import _vers_python
 
 REGLAGES = {}  # configurer() : indexURL, roues, filtre
@@ -286,6 +286,21 @@ class ProcessusWeb(QObject):
         """Accepté et sans effet : le worker n'écrit pas dans les fichiers du parent (journaux du client LSP)."""
 
     setStandardErrorFile = setStandardOutputFile
+
+    @staticmethod
+    def startDetached(programme="", arguments=(), *_):  # noqa: N802
+        """Relancer l'application elle-même (``applicationFilePath()``, ou l'interpréteur qui la porte) avec d'autres
+        options, comme on redémarre un programme de bureau : la page se rouvre à l'adresse de ces options
+        (``page_des_options``). Un navigateur ne lance pas d'autre programme détaché : ``(False, 0)``."""
+        import js  # noqa: PLC0415
+
+        from . import page_des_options  # noqa: PLC0415
+
+        app = QCoreApplication.instance()
+        if str(programme) not in {sys.executable, sys.argv[0], app.applicationFilePath() if app else ""}:
+            return False, 0
+        js.location.search = page_des_options(arguments)
+        return True, 0
 
     def start(self, programme="", arguments=(), *_):
         global _RESERVE

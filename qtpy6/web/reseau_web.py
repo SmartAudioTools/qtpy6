@@ -323,3 +323,68 @@ class QNetworkInterface:
     @staticmethod
     def allAddresses() -> list[QHostAddress]:  # noqa: N802
         return [QHostAddress("127.0.0.1")]
+
+
+_Information = getattr(_reseau, "QNetworkInformation", None)
+
+
+class QNetworkInformation(QObject):
+    """``QNetworkInformation`` de Qt, dont Qt-WASM n'a aucun backend (la documentation de Qt 6 n'en cite pour aucune
+    plateforme web) : ici, ``navigator.onLine`` et les événements ``online``/``offline`` de la page. Seuls ``Online`` et
+    ``Disconnected`` se disent, comme sur Android et les plateformes Apple ; ``loadDefaultBackend`` et ses deux variantes
+    chargent ce même backend une fois, ``instance`` le rend ensuite (None avant), et ``reachabilityChanged`` part à chaque
+    changement. Le code d'une application écrit les mêmes lignes qu'en natif (SmartTeacher : renvoyer la copie en
+    attente au retour du réseau)."""
+
+    Reachability = _Information.Reachability if _Information else enum.IntEnum(
+        "Reachability", {"Unknown": 0, "Disconnected": 1, "Local": 2, "Site": 3, "Online": 4})
+    reachabilityChanged = Signal(object)
+    _instance: QNetworkInformation | None = None
+
+    @classmethod
+    def loadDefaultBackend(cls) -> bool:  # noqa: N802
+        if cls._instance is None:
+            cls._instance = cls()
+        return True
+
+    @classmethod
+    def loadBackendByName(cls, nom: str) -> bool:  # noqa: N802
+        return nom.lower() == "navigateur" and cls.loadDefaultBackend()
+
+    @classmethod
+    def loadBackendByFeatures(cls, fonctions: Any) -> bool:  # noqa: N802
+        return cls.loadDefaultBackend()
+
+    @classmethod
+    def instance(cls) -> QNetworkInformation | None:
+        return cls._instance
+
+    @staticmethod
+    def availableBackends() -> list[str]:  # noqa: N802
+        return ["navigateur"]
+
+    def __init__(self) -> None:
+        super().__init__()
+        import js  # noqa: PLC0415 - seulement dans le navigateur
+        from pyodide.ffi import create_proxy  # noqa: PLC0415
+
+        self._navigateur = js.navigator
+        self._etat = self._lu()
+        self._rappel = create_proxy(lambda *_: self._changer())
+        for nom in ("online", "offline"):
+            js.window.addEventListener(nom, self._rappel)
+
+    def _lu(self) -> Any:
+        return self.Reachability.Online if self._navigateur.onLine else self.Reachability.Disconnected
+
+    def _changer(self) -> None:
+        etat = self._lu()
+        if etat != self._etat:
+            self._etat = etat
+            self.reachabilityChanged.emit(etat)
+
+    def reachability(self) -> Any:
+        return self._etat
+
+    def backendName(self) -> str:  # noqa: N802
+        return "navigateur"

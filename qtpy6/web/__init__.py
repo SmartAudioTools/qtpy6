@@ -8,6 +8,12 @@ charge ce nom, sans rien à importer d'ici :
     subprocess.run (posé par QtCore)           un script Python dans ce même worker, attendu par JSPI (``sous_processus``)
     exec() et boîtes statiques de QtWidgets    suspendus par JSPI jusqu'à leur fin (``bloquant``)
     QtPdf.QPdfDocument, QtPdfWidgets.QPdfView  pdf.js dans un <div> de la page calé sur le widget (``pdf``)
+    QGuiApplication.applicationState(Changed)  la page visible, sans le focus, cachée, quittée (``_etat_de_la_page``)
+    QCoreApplication.aboutToQuit     la page quittée pour de bon (``pagehide`` hors cache de pages)
+    QWidget.closeEvent               l'onglet qu'on ferme : refusé (``ignore()``), le navigateur demande de confirmer
+    QCoreApplication.arguments()     les paramètres de l'adresse en options (``?essai=3`` : ``--essai=3``)
+    QProcess.startDetached(l'application, options)   la page rouverte à l'adresse de ces options (une relance)
+    QtNetwork.QNetworkInformation    la joignabilité de ``navigator.onLine`` et ses changements (``reseau_web``)
 
 Le reste, qui n'a pas d'équivalent Qt, est dans ce paquet :
 
@@ -54,6 +60,27 @@ def navigateur():
     return sys.platform == "emscripten"
 
 
+def options_de_la_page() -> list[str]:
+    """Les paramètres de l'adresse de la page en options de ligne de commande : ``?essai=3&plein`` donne
+    ``["--essai=3", "--plein"]``, que ``QCoreApplication.arguments()`` (ou un ``QCommandLineParser``) rend comme sur un
+    bureau lancé par ``programme --essai=3 --plein``. Réciproque : ``page_des_options``."""
+    from urllib.parse import parse_qsl  # noqa: PLC0415
+
+    import js  # noqa: PLC0415
+
+    paires = parse_qsl(str(js.location.search).lstrip("?"), keep_blank_values=True)
+    return [f"--{k}={v}" if v else f"--{k}" for k, v in paires]
+
+
+def page_des_options(arguments) -> str:
+    """La recherche d'adresse (``?essai=3&plein``) des options ``--essai=3 --plein`` de ``arguments`` ; le reste (le
+    script, des fichiers) est déjà la page et s'ignore. Réciproque de ``options_de_la_page``."""
+    from urllib.parse import urlencode  # noqa: PLC0415
+
+    paires = [tuple(a[2:].split("=", 1)) if "=" in a else (a[2:], "") for a in map(str, arguments) if a.startswith("--")]
+    return "?" + urlencode(paires) if paires else ""
+
+
 def application(polices: str | os.PathLike[str] | None = None, defaut: QFont | tuple | None = None,
                 persistant: str | os.PathLike[str] | None = None, disque: bool = False) -> QApplication:
     """La QApplication du processus, créée au besoin et rendue ; une QApplication créée ailleurs (la SpyderApplication de
@@ -81,7 +108,7 @@ def application(polices: str | os.PathLike[str] | None = None, defaut: QFont | t
     if app is None:
         if not navigateur() and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
             os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-        app = QApplication(sys.argv[:1])
+        app = QApplication(sys.argv[:1] + (options_de_la_page() if navigateur() else []))
     if _APP is not app:
         # Préparée une fois, qu'elle vienne d'ici ou de l'application (Spyder crée sa SpyderApplication, jalon 7).
         _APP = app  # gardée : sous PyQt6, une
@@ -99,6 +126,7 @@ def application(polices: str | os.PathLike[str] | None = None, defaut: QFont | t
             _suivre_le_texte_de_qt()
             _dessiner_aussitot()
             _plein_ecran(app)
+            _etat_de_la_page(app)
             from . import boite_noire  # noqa: PLC0415
 
             boite_noire.demarrer(app)  # le battement de la boucle de Qt dans la boîte noire de la page
@@ -212,6 +240,61 @@ def _plein_ecran(app):
 
     app._qtpy6_plein_ecran = PleinEcran(app)
     app.installEventFilter(app._qtpy6_plein_ecran)
+
+
+def _etat_de_la_page(app):
+    """La vie de la page rendue par les signaux de Qt, que Qt-WASM n'émet pas : aucun rappel de visibilité n'est importé par
+    ``pyodide.asm.wasm`` (mesuré le 08/12/2026), et ``exec()`` n'y rend jamais la main, donc ``aboutToQuit`` ne part pas
+    (documentation Qt 6, « Qt for WebAssembly »). L'application écrit les mêmes lignes qu'en natif :
+      - ``applicationStateChanged`` / ``applicationState()`` : ``ApplicationHidden`` quand la page est cachée (onglet changé,
+        fenêtre réduite), ``ApplicationInactive`` visible sans le focus, ``ApplicationActive`` visible avec, et
+        ``ApplicationSuspended`` quand la page part (``pagehide``) : sauver son état, elle peut être tuée sans autre avis ;
+      - ``aboutToQuit`` quand la page part pour de bon (``pagehide`` hors cache de retour arrière) ;
+      - ``closeEvent`` des fenêtres de premier plan visibles avant la fermeture de l'onglet (``beforeunload``) : une
+        fenêtre qui l'ignore (``evenement.ignore()``) fait demander au navigateur « Quitter la page ? », comme un éditeur
+        refuse sa fermeture sur un bureau."""
+    import js  # noqa: PLC0415 - voir la docstring du module
+    from pyodide.ffi import create_proxy  # noqa: PLC0415
+    from qtpy6.QtCore import Qt  # noqa: PLC0415
+    from qtpy6.QtGui import QCloseEvent, QGuiApplication  # noqa: PLC0415
+    from qtpy6.QtWidgets import QApplication  # noqa: PLC0415
+
+    etats = Qt.ApplicationState
+    etat = [None]
+
+    def lu():
+        if js.document.hidden:
+            return etats.ApplicationHidden
+        return etats.ApplicationActive if js.document.hasFocus() else etats.ApplicationInactive
+
+    def poser(nouveau):
+        if nouveau != etat[0]:
+            etat[0] = nouveau
+            app.applicationStateChanged.emit(nouveau)
+
+    def quittee(evenement):
+        poser(etats.ApplicationSuspended)
+        if not getattr(evenement, "persisted", False):
+            app.aboutToQuit.emit()
+
+    def fermee(evenement):
+        refus = False
+        for fenetre in QApplication.topLevelWidgets():
+            if fenetre.isVisible():
+                demande = QCloseEvent()
+                QApplication.sendEvent(fenetre, demande)
+                refus = refus or not demande.isAccepted()
+        if refus:
+            evenement.preventDefault()
+            evenement.returnValue = ""
+
+    etat[0] = lu()
+    QGuiApplication.applicationState = staticmethod(lambda: etat[0])
+    revue = create_proxy(lambda *_: poser(lu()))
+    for cible, nom in ((js.document, "visibilitychange"), (js.window, "focus"), (js.window, "blur"), (js.window, "pageshow")):
+        cible.addEventListener(nom, revue)
+    js.window.addEventListener("pagehide", create_proxy(quittee))
+    js.window.addEventListener("beforeunload", create_proxy(fermee))
 
 
 def _garder_le_focus():
