@@ -482,7 +482,10 @@ class Blink:
                    # le zygote et le processus GPU veulent des sockets ; WebGL en rendu logiciel (SwiftShader) dans le
                    # processus : avec --disable-gpu, pas de contexte WebGL, Quick/Graphs/Quick3D rendaient vide (11/10/2026)
                    QTWEBENGINE_CHROMIUM_FLAGS=rendu + relais,
-                   QTWEBENGINE_REMOTE_DEBUGGING=f"127.0.0.1:{port}")
+                   QTWEBENGINE_REMOTE_DEBUGGING=f"127.0.0.1:{port}",
+                   # un SIGSEGV de l'hôte écrit la pile Python de tous ses fils dans `erreurs` : les cores partent à
+                   # systemd-coredump, illisible de ce compte ([L-108], 09/12/2026)
+                   PYTHONFAULTHANDLER="1")
         import tempfile  # noqa: PLC0415
 
         # stderr dans un fichier (un tube plein bloquerait Chromium, bavard) : sa fin dit pourquoi l'hôte est mort,
