@@ -40,7 +40,7 @@ sonde = ["selenium"]
 qtselector = "qtpy6.QtSelector:main"
 
 [tool.setuptools]
-packages = ["qtpy6", "qtpy6.web"]
+packages = ["qtpy6", "qtpy6.web", "qtpy6.miroir"]
 
 [tool.setuptools.dynamic]
 version = {attr = "qtpy6.__version__"}
