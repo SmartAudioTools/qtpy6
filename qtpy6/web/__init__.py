@@ -95,7 +95,8 @@ def page_des_options(arguments) -> str:
 
 
 def application(polices: str | os.PathLike[str] | None = None, defaut: QFont | tuple | None = None,
-                persistant: str | os.PathLike[str] | None = None, disque: bool = False, nuage: Any = None) -> QApplication:
+                persistant: str | os.PathLike[str] | None = None, disque: bool = False, nuage: Any = None,
+                lecteurs: Any = None) -> QApplication:
     """La QApplication du processus, créée au besoin et rendue ; une QApplication créée ailleurs (la SpyderApplication de
     Spyder) est préparée de même, une seule fois. Hors session graphique (ni DISPLAY ni WAYLAND_DISPLAY),
     ``QT_QPA_PLATFORM`` passe à ``offscreen`` : les tests et les exports tournent sans écran. Dans le navigateur, Qt n'a
@@ -159,6 +160,10 @@ def application(polices: str | os.PathLike[str] | None = None, defaut: QFont | t
         if persistant is None:
             raise ValueError("application(nuage=…) : le dossier persistant est le cache du nuage")
         _miroir(app, persistant, nuage)
+    if lecteurs:
+        if persistant is None:
+            raise ValueError("application(lecteurs=…) : les caches des lecteurs vont dans le dossier persistant")
+        _lecteurs(app, persistant, lecteurs)
     if neuve and navigateur():
         from . import boite_noire  # noqa: PLC0415
 
@@ -196,6 +201,37 @@ def _titre_de_la_page(app):
 
 
 MIROIRS: dict[str, Any] = {}  # dossier persistant -> son qtpy6.miroir.qt.Miroir
+
+
+def _lecteurs(app: QApplication, dossier: str | os.PathLike[str], lecteurs: Any) -> None:
+    """Les nuages de la boîte de fichiers (``[(nom, support), …]``), une fois : la boîte dessinée par Qt remplace alors
+    celle du système (``QFileDialog.getOpenFileName`` et les trois autres), au bureau comme dans la page. Un fichier
+    enregistré dans un nuage qui n'est pas parti se VOIT : à la fermeture (passe de cinq secondes au plus, puis un
+    message), et au lancement suivant, où son envoi reprend (la file est au journal du cache)."""
+    from qtpy6 import boite_fichiers  # noqa: PLC0415
+    from qtpy6.QtCore import QTimer  # noqa: PLC0415
+
+    if boite_fichiers.LECTEURS:
+        return
+    for nom, support in lecteurs:
+        boite_fichiers.LECTEURS.append(boite_fichiers.Lecteur(
+            nom, support, os.path.join(dossier, boite_fichiers.CACHES, nom), parent=app))
+    boite_fichiers.installer()
+    QTimer.singleShot(0, lambda: boite_fichiers.signaler_en_attente("au lancement"))
+    if navigateur():
+        return
+
+    def derniere_passe() -> None:
+        from qtpy6.QtCore import QDeadlineTimer, QEventLoop  # noqa: PLC0415
+
+        for lecteur in boite_fichiers.LECTEURS:
+            lecteur.miroir.lancer()
+        fin = QDeadlineTimer(5000)
+        while any(lt.miroir.occupe() for lt in boite_fichiers.LECTEURS) and not fin.hasExpired():
+            app.processEvents(QEventLoop.ProcessEventsFlag.AllEvents, 50)
+        boite_fichiers.signaler_en_attente("à la fermeture")
+
+    app.aboutToQuit.connect(derniere_passe)
 
 
 def _miroir(app: QApplication, dossier: str | os.PathLike[str], nuage: Any) -> None:
