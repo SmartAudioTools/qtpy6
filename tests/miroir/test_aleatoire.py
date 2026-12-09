@@ -71,8 +71,9 @@ class Appareil:
 
 
 class Partie:
-    def __init__(self, graine: int, dossier: Path, genre: str = "memoire") -> None:
+    def __init__(self, graine: int, dossier: Path, genre: str = "memoire", sans_signal: float = 0.0) -> None:
         self.rng = random.Random(graine)
+        self.sans_signal = sans_signal      # part des gestes que l'application ne signale pas (observer() les constate)
         self.dossier = dossier
         self.genre = genre
         self.espace: EspaceMemoire | FauxDropbox = EspaceMemoire(sensible_casse=(graine % 2 == 1))
@@ -120,16 +121,23 @@ class Partie:
         return chemin in appareil.lentes
 
     # ---------------------------------------------------------------- gestes de l'application
+    def muet(self) -> bool:
+        """Ce geste n'est pas signalé : une application ordinaire, que seul observer() voit faire."""
+        return self.sans_signal > 0 and self.rng.random() < self.sans_signal
+
     def ecrire(self, ap: Appareil) -> None:
         chemin = self.rng.choice(NOMS)
         if self.occupe(ap, chemin):
             return
         p = ap.cache / chemin
         p.parent.mkdir(parents=True, exist_ok=True)
-        ap.sync.signaler_ouverture(chemin)
+        muet = self.muet()
+        if not muet:
+            ap.sync.signaler_ouverture(chemin)
         self.remplacer(ap.contenu(chemin))
         p.write_bytes(self.jeton(ap))
-        ap.sync.signaler_fermeture(chemin)
+        if not muet:
+            ap.sync.signaler_fermeture(chemin)
 
     def commencer_lente(self, ap: Appareil) -> None:
         chemin = self.rng.choice(NOMS)
@@ -165,7 +173,8 @@ class Partie:
         chemin = self.rng.choice(presents)
         self.remplacer(ap.contenu(chemin))
         (ap.cache / chemin).unlink()
-        ap.sync.signaler_suppression(chemin)
+        if not self.muet():
+            ap.sync.signaler_suppression(chemin)
 
     def renommer(self, ap: Appareil) -> None:
         presents = [c for c in sorted(self.visibles(ap)) if not self.occupe(ap, c)]
@@ -177,7 +186,11 @@ class Partie:
             return
         (ap.cache / nouveau).parent.mkdir(parents=True, exist_ok=True)
         os.rename(ap.cache / ancien, ap.cache / nouveau)
-        ap.sync.signaler_renommage(ancien, nouveau)
+        if not self.muet():
+            ap.sync.signaler_renommage(ancien, nouveau)
+
+    def observer(self, ap: Appareil) -> None:
+        ap.sync.observer()
 
     # ---------------------------------------------------------------- réseau, arrêts, cache vidé
     def lancer_passe(self, ap: Appareil) -> None:
@@ -237,6 +250,8 @@ class Partie:
             "lancer_passe": 30, "laisser_tourner": 25, "basculer_reseau": 3, "redemarrer": 1, "vider_cache": 0.3,
             "supprimer_hors_session": 1,
         }
+        if self.sans_signal > 0:
+            actions["observer"] = 15
         noms, poids = list(actions), list(actions.values())
         for _ in range(n_ops):
             self.instant += timedelta(seconds=self.rng.randint(0, 40))
@@ -259,6 +274,7 @@ class Partie:
             await ap.arreter()
             ap.reseau.coupe = False
             ap.reseau.p_coupure_avant = ap.reseau.p_coupure_apres = 0.0
+            ap.sync.observer()
         for _ in range(40):
             avant = self.espace.seq
             resultats = [await ap.sync.synchroniser() for ap in self.appareils]
@@ -296,3 +312,14 @@ def test_suite_au_hasard(graine: int, genre: str, tmp_path: Path) -> None:
           f" {len(partie.versions)} versions dont {vivantes} vivantes, {partie.vides} caches vidés, "
           f"{partie.hors_session} suppressions hors session, "
           f"{len(partie.espace.corbeille)} à la corbeille distante ; {partie.joues}")
+
+
+@pytest.mark.parametrize("genre", SUPPORTS)
+@pytest.mark.parametrize("graine", GRAINES)
+def test_suite_au_hasard_sans_signal(graine: int, genre: str, tmp_path: Path) -> None:
+    """La même partie, la moitié des gestes non signalés : observer() les rattrape sans rien perdre ([CAD-7], étape 2)."""
+    partie = Partie(graine, tmp_path, genre, sans_signal=0.5)
+    with brancher(partie.espace) if isinstance(partie.espace, FauxDropbox) else nullcontext():
+        asyncio.run(partie.jouer(N_OPS))
+        partie.verifier()
+    print(f"\n{genre} sans signal, graine {graine} : {partie.joues}")

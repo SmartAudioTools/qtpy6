@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import os
 import stat
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
@@ -62,6 +63,9 @@ class Synchroniseur:
         self._signaux: dict[str, int] = {}     # chemin -> nombre de signaux de l'application reçus
         self._rescanner()
         self._enregistrer()
+        self._vus: dict[str, tuple[int, ...] | None] | None = None   # observer() : vu ici dans cette session -> os.stat
+        self._vus_a = 0                                                # heure (ns) de ce relevé
+        self.observer()                                                  # la première prend l'état, sans signal
 
     # ---------------------------------------------------------------- cache local
     @property
@@ -283,6 +287,59 @@ class Synchroniseur:
         return self.horloge().isoformat(timespec="seconds")
 
     # ---------------------------------------------------------------- état visible
+    def observer(self) -> None:
+        """Constate ce que l'application a fait au cache depuis la dernière observation, sans qu'elle l'ait signalé (Qt
+        surveille le dossier et appelle ceci, ``qt.Miroir``), et le traduit en signaux :
+          - un fichier nouveau, ou dont le contenu n'est plus celui du journal → fermé (il partira) ;
+          - un fichier au journal, présent ici depuis le démarrage, et disparu → supprimé (règle 1 : la suppression a
+            été vue se faire), ou renommé si son contenu est apparu sous un autre nom (neuf, ou à la place d'un connu).
+        Le journal tranche : ce que le synchroniseur a lui-même posé (rapatriement, corbeille locale) lui est conforme ou
+        en est sorti, et ne produit aucun signal ; on peut donc observer à tout moment, pendant une synchronisation
+        comprise. Un fichier absent dès le démarrage n'a jamais été vu : il reste rapatrié (ABSENT_ICI). Un fichier dont
+        taille, dates (modification, changement d'état) et inode n'ont pas bougé n'est pas relu, s'il était déjà plus
+        vieux de deux secondes au relevé précédent : un renommage par-dessus un fichier de même taille et de même date
+        change l'inode, une réécriture de même taille dans le même tic d'horloge tombe dans ces deux secondes (la
+        règle des fichiers « racy » de git)."""
+        j, maintenant = self.journal, time.time_ns()
+        presents: dict[str, tuple[int, ...] | None] = {}
+        fiable = self._vus_a - 2_000_000_000                           # plus vieux que ça au relevé précédent : sûr
+        nouveaux: dict[str, str | None] = {}
+        for brut in self._fichiers_locaux():
+            chemin = normaliser(brut)
+            if self._ignore(chemin):
+                continue
+            try:
+                etat = os.stat(self._chemin(chemin))
+                presents[chemin] = (etat.st_size, etat.st_mtime_ns, etat.st_ctime_ns, etat.st_ino)
+            except OSError:
+                presents[chemin] = None
+            if self._vus is None or chemin in self.ouverts or (
+                    presents[chemin] is not None and self._vus.get(chemin) == presents[chemin]
+                    and max(presents[chemin][1:3]) < fiable):
+                continue
+            connu, actuelle = j.fichiers.get(chemin), self._empreinte_locale(chemin)
+            if connu is None or connu.empreinte != actuelle:
+                nouveaux[chemin] = actuelle
+        if self._vus is None:
+            self._vus, self._vus_a = presents, maintenant
+            return
+        # au journal et absent : le démarrage a déjà sorti du journal ce qui manquait (_constater_absence) ; ce qui manque
+        # depuis a donc été présent ici dans cette session (vu, ou posé par le synchroniseur), et l'application l'a ôté
+        disparus = [c for c in j.fichiers if c not in presents and c not in j.supprimes and not self._present(c)]
+        for ancien in disparus:
+            # son contenu apparu ailleurs, sous un nom neuf ou à la place d'un nom connu : c'est un renommage, que
+            # signaler_renommage suit jusqu'à ce que le nouveau nom soit parti (un « supprimé + écrit » perdrait le contenu
+            # si le nouveau nom disparaissait avant son envoi)
+            porteur = next((n for n, e in nouveaux.items() if e == j.fichiers[ancien].empreinte), None)
+            if porteur is None:
+                self.signaler_suppression(ancien)
+            else:
+                self.signaler_renommage(ancien, porteur)
+                nouveaux.pop(porteur)
+        for chemin in nouveaux:
+            self.signaler_fermeture(chemin)
+        self._vus, self._vus_a = presents, maintenant
+
     def etat(self, chemin: str) -> str:
         chemin = normaliser(chemin)
         j = self.journal
