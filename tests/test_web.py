@@ -2930,3 +2930,18 @@ def test_garde_unique_posee_et_retiree_des_milliers_de_fois():
         print("fin")
     """)
     assert sortie.splitlines() == ["gardes 1 5000", "retenu", "a détruit", "b détruit", "fin"]
+
+
+def test_boite_de_fichiers_qt_seulement_avec_des_lecteurs():
+    """[CAD-7] condition 4, côté page : sans lecteurs, QFileDialog garde la doublure de la page (sélecteur du navigateur) ;
+    une fois les lecteurs posés (``boite_fichiers.installer``, que seul ``application(lecteurs=…)`` appelle), la boîte
+    dessinée par Qt la remplace, posée après elle."""
+    sortie = en_navigateur("""
+        from qtpy6.QtWidgets import QFileDialog
+        from qtpy6 import boite_fichiers
+        avant = {QFileDialog.getOpenFileName.__module__, QFileDialog.getSaveFileName.__module__}
+        boite_fichiers.installer()
+        apres = {QFileDialog.getOpenFileName.__module__, QFileDialog.getExistingDirectory.__module__}
+        print(sorted(avant), sorted(apres))
+    """)
+    assert sortie == "['qtpy6.web.bloquant'] ['qtpy6.boite_fichiers']"
