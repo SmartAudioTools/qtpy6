@@ -52,9 +52,12 @@ class Illisible(OSError):
 
 class Synchroniseur:
     def __init__(self, cache: str | Path, support: Support,
-                 horloge: Callable[[], datetime] | None = None) -> None:
+                 horloge: Callable[[], datetime] | None = None, partiel: bool = False) -> None:
         self.cache = Path(cache)
         self.support = support
+        # partiel : seuls les fichiers du cache et ceux demandés (``suivre``) sont tenus à jour, jamais toute la racine
+        # (la boîte de fichiers sur tout un Dropbox) ; le reste du contrat est le même
+        self.partiel = partiel
         self.horloge: Callable[[], datetime] = horloge or datetime.now
         self.journal = Journal.charger(self.cache)
         self.ouverts: set[str] = set()
@@ -196,6 +199,11 @@ class Synchroniseur:
     def _signal(self, *chemins: str) -> None:
         for chemin in chemins:
             self._signaux[chemin] = self._signaux.get(chemin, 0) + 1
+
+    def suivre(self, chemin: str) -> None:
+        """Mode partiel : ``chemin``, un fichier du support, est tenu à jour désormais ; la passe suivante le rapatrie."""
+        self.journal.a_traiter.add(normaliser(chemin))
+        self._enregistrer()
 
     def signaler_ouverture(self, chemin: str) -> None:
         """Un fichier est ouvert en écriture : il ne part pas, et rien ne le remplace, avant sa fermeture."""
@@ -405,8 +413,9 @@ class Synchroniseur:
         if j.curseur is None:
             # première visite (ou curseur périmé) : curseur PRIS AVANT la liste, pour ne rien manquer entre les deux
             curseur = await self.support.curseur()
-            entrees = await self.support.lister("", recursif=True)
-            j.a_traiter.update(e.chemin for e in entrees if not self._ignore(e.chemin))
+            if not self.partiel:
+                entrees = await self.support.lister("", recursif=True)
+                j.a_traiter.update(e.chemin for e in entrees if not self._ignore(e.chemin))
             j.a_traiter.update(j.fichiers)
             j.curseur = curseur
             self._enregistrer()
@@ -418,11 +427,12 @@ class Synchroniseur:
             await self._tirer()
             return
         sensible = self.support.sensible_casse
+        suivis = {cle(c, sensible) for c in (*j.fichiers, *j.a_traiter)} if self.partiel else None
         for ch in changements:
             connu = j.fichiers.get(ch.chemin)
             if ch.entree is not None and connu is not None and connu.revision == ch.entree.revision:
                 continue                                  # l'écho de notre propre envoi
-            if not self._ignore(ch.chemin):
+            if not self._ignore(ch.chemin) and (suivis is None or cle(ch.chemin, sensible) in suivis):
                 j.a_traiter.add(ch.chemin)
             if not sensible:                              # le même fichier, connu ici sous une autre casse
                 k = cle(ch.chemin, False)

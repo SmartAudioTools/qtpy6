@@ -95,11 +95,11 @@ class Miroir(QObject):
     synchronise = Signal(bool)   # fin d'une passe : True si plus rien n'attend, False si le réseau ou le support manque
 
     def __init__(self, dossier: str | os.PathLike[str], support: Support, delai: int = 500,
-                 intervalle: int = 60_000, parent: QObject | None = None) -> None:
+                 intervalle: int = 60_000, parent: QObject | None = None, partiel: bool = False) -> None:
         super().__init__(parent)
         self.dossier = Path(dossier)
         self.dossier.mkdir(parents=True, exist_ok=True)
-        self.sync = Synchroniseur(self.dossier, support)
+        self.sync = Synchroniseur(self.dossier, support, partiel=partiel)   # partiel : la boîte de fichiers
         self._tache: asyncio.Future[Any] | None = None
         self._encore = False
         self._veille = QFileSystemWatcher(self)
@@ -160,6 +160,17 @@ class Miroir(QObject):
         if self._encore:
             self._encore = False
             self._tache = en_fond(self._passe())
+
+    async def rapatrier(self, chemin: str) -> bool:
+        """Mode partiel : ``chemin`` suivi désormais, et une passe attendue jusqu'au bout (rapatrié s'il a changé dans
+        le nuage, y compris s'il était déjà là) ; True si plus rien n'attend."""
+        self.sync.suivre(chemin)
+        while self.occupe():
+            await asyncio.gather(self._tache, return_exceptions=True)   # type: ignore[arg-type]
+        self.lancer()
+        while self.occupe():
+            await asyncio.gather(self._tache, return_exceptions=True)   # type: ignore[arg-type]
+        return not self.sync.journal.a_traiter
 
     async def terminer(self) -> bool:
         """À la fermeture : attend la passe en cours, puis en fait une dernière ; True si tout est parti."""
