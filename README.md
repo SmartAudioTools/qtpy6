@@ -187,6 +187,12 @@ l'application a chargée. Le reste (chargeur de la page, polices, tactile, stock
 - Le `mode=` de `move_position` est bien nécessaire : PySide6 6.11.1 refuse
   encore ce mot-clé.
 
+- Le stockage du navigateur (`qtpy6.web.stockage`) : `tests/test_stockage.py` fait tourner l'IDBFS réel de Pyodide
+  sur une IndexedDB simulée (`tests/stockage_idbfs_harnais.mjs`), page tuée comprise ; `tests/test_nuage_navigateur.py`
+  quitte la page dès que la copie immédiate est validée. L'onglet quitté AVANT cette validation n'est pas un test mais
+  une mesure (`essais/fermeture_chromium/mesure.sh`) : Chromium 18 sur 20 le 09/12/2026, charge 44 sur 20 cœurs, les
+  deux pertes ayant leur copie commise puis abandonnée par Chromium à la destruction du document ; Firefox vert à chaque essai.
+
 ```bash
 QT_QPA_PLATFORM=offscreen QT_API=pyqt6 python -m pytest tests
 QT_QPA_PLATFORM=offscreen QT_API=pyside6 python -m pytest tests --cov=qtpy6 --cov-report=term-missing

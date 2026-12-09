@@ -5,10 +5,13 @@
 // qu'à la validation, d'un coup, et chaque validation garde une photographie de la base.
 //   node stockage_idbfs_harnais.mjs <pyodide/> <stockage.py> ordre   : journal plus récent que les fichiers ?
 //   node stockage_idbfs_harnais.mjs <pyodide/> <stockage.py> recharge : deux montages restaurés après un F5
+//   node stockage_idbfs_harnais.mjs <pyodide/> <stockage.py> fermeture : onglet fermé dans la tâche de l'écriture
 // Écrit une ligne JSON.
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { serialize, deserialize } from "node:v8";
 
-const [, , dossier, source, cas] = process.argv;
+const [, , dossier, source, cas, cliche] = process.argv;
 const tache = (f) => setTimeout(f, 0);
 const bases = {};  // nom -> { donnees: Map, file: [transactions], photos: [Map] }
 
@@ -26,7 +29,7 @@ function transaction(base, mode) {
   const vue = () => { const m = new Map(base.donnees); for (const [k, v] of tx.tampon) v === undefined ? m.delete(k) : m.set(k, v); return m; };
   const store = {
     get: (k) => requete(() => { const v = vue().get(k); return v === undefined ? undefined : structuredClone(v); }),
-    put: (v, k) => { if (mode !== "readwrite") throw new Error("ReadOnlyError"); const c = structuredClone(v); return requete(() => { tx.tampon.set(k, c); return k; }); },
+    put: (v, k) => { if (mode !== "readwrite") throw new Error("ReadOnlyError"); if (globalThis.putLeve > 0) { globalThis.putLeve--; throw new Error("DataCloneError"); } const c = structuredClone(v); return requete(() => { tx.tampon.set(k, c); return k; }); },
     delete: (k) => requete(() => { tx.tampon.set(k, undefined); }),
     index: () => ({ openKeyCursor() {
       let liste = null, i = 0;
@@ -41,6 +44,7 @@ function transaction(base, mode) {
     } }),
   };
   tx.objectStore = () => store;
+  tx.commit = () => { tx.commise = true; };
   tx.abort = () => { if (tx.finie) return; tx.finie = true; tx.tampon.clear(); tx.requetes = [];
     tx.error ??= new DOMException("abandon", "AbortError"); tache(() => { tx.onabort?.({ target: tx, preventDefault() {} }); planifier(base); }); };
   base.file.push(tx);
@@ -90,6 +94,21 @@ globalThis.indexedDB = { open(nom) {
   });
   return r;
 } };
+const ecouteurs = {}, armee = { fois: 0 };  // beforeunload : armé combien de fois
+Object.assign(globalThis, {
+  addEventListener: (n, f) => { if (n === "beforeunload") armee.fois++; (ecouteurs[n] ??= []).push(f); },
+  removeEventListener: (n, f) => { ecouteurs[n] = (ecouteurs[n] ?? []).filter((g) => g !== f); },
+  document: { visibilityState: "visible", addEventListener() {} },
+  partir: () => {  // onglet fermé : pagehide, puis le processus meurt ; seules les transactions commises (commit())
+    for (const f of ecouteurs.pagehide ?? []) f({});  // arrivent à la base, comme dans Chromium
+    for (const base of Object.values(bases)) for (const tx of base.file) {
+      if (!tx.commise || tx.finie) continue;
+      while (tx.requetes.length) tx.requetes.shift()();
+      for (const [k, v] of tx.tampon) v === undefined ? base.donnees.delete(k) : base.donnees.set(k, v);
+    }
+    writeFileSync(cliche, serialize(Object.fromEntries(Object.entries(bases).map(([n, b]) => [n, b.donnees]))));
+    process.exit(0);
+  } });
 Object.assign(globalThis, { location: { pathname: "/page.html", search: "" }, window: globalThis,
   localStorage: { getItem: () => null, setItem() {} } });
 
@@ -110,7 +129,7 @@ def _suspendre(brancher):
 
 async function pyodide() {
   const sortie = [];
-  const py = await loadPyodide({ indexURL: new URL(dossier).pathname, stdout: (t) => sortie.push(t), stderr: (t) => sortie.push(t) });
+  const py = await loadPyodide({ indexURL: new URL(dossier).pathname, stdout: (t) => { sortie.push(t); if (cas === "fermeture-page") console.log(t); }, stderr: (t) => sortie.push(t) });
   const site = py.runPython("import sysconfig; sysconfig.get_paths()['purelib']");
   for (const [chemin, texte] of Object.entries(QTPY6)) {
     py.FS.mkdirTree(`${site}/qtpy6/${chemin}`.replace(/\/[^/]*$/, ""));
@@ -177,7 +196,71 @@ return N
     }
   }
   const fin = photos.at(-1);
+  res.retenue = { armee: armee.fois, restante: (ecouteurs.beforeunload ?? []).length };
   res.final = lire(fin, "/home/pyodide/persist/A/journal.json") === py.FS.readFile("/home/pyodide/persist/A/journal.json", { encoding: "utf8" });
+} else if (cas === "put-leve") {
+  // le premier put de la copie immédiate puis celui de la copie complète lèvent (DataCloneError, base fermée) : la
+  // page ne doit pas rester retenue par beforeunload, et la copie suivante écrit le fichier
+  const py = await pyodide();
+  res.erreur = await executer(py, `
+import js
+from qtpy6.web import stockage
+A = "/home/pyodide/persist/A"
+stockage.monter(A)
+js.globalThis.putLeve = 2
+with open(f"{A}/x.txt", "w") as f:
+    f.write("après les erreurs")
+try:
+    stockage.synchroniser(attendre=True)
+except Exception as e:
+    erreur = str(e)
+else:
+    erreur = None
+stockage.synchroniser(attendre=True)
+return erreur
+`);
+  res.restant = globalThis.putLeve;
+  res.retenue = (ecouteurs.beforeunload ?? []).length;
+  res.ecrit = lire(new Map(bases["/home/pyodide/persist/A"].donnees), "/home/pyodide/persist/A/x.txt");
+} else if (cas === "fermeture") {
+  // l'application écrit un fichier (200 autres déjà copiés) ; la page part dans la même tâche, après la fermeture du
+  // fichier : un processus enfant (la page) meurt à pagehide, rien de ce qu'il lancerait ensuite n'a lieu. Une page
+  // neuve, ici, remonte le dossier par le montage ordinaire et doit le retrouver, contenu et date.
+  const fichier = `${process.env.TMPDIR ?? "/tmp"}/harnais-${process.pid}.v8`;
+  const enfant = spawnSync(process.execPath, [process.argv[1], dossier, source, "fermeture-page", fichier], { encoding: "utf8" });
+  const r1 = JSON.parse(enfant.stdout.trim().split("\n").at(-1));
+  for (const [n, donnees] of Object.entries(deserialize(readFileSync(fichier))))
+    bases[n] = { donnees, file: [], photos: [] };
+  const py2 = await pyodide();
+  Object.assign(res, r1, JSON.parse(await executer(py2, `
+import json, os
+from qtpy6.web import stockage
+A = "/home/pyodide/persist/A"
+stockage.monter(A)
+c = open(f"{A}/ferme.txt").read() if os.path.exists(f"{A}/ferme.txt") else None
+return json.dumps({"relu": c, "mtime_relu": os.stat(f"{A}/ferme.txt").st_mtime if c else None, "n": len(os.listdir(A))})
+`)));
+} else if (cas === "fermeture-page") {
+  const py = await pyodide();
+  await executer(py, `
+import js, json, os, time
+from qtpy6.web import stockage
+A = "/home/pyodide/persist/A"
+stockage.monter(A)
+for k in range(200):
+    with open(f"{A}/r{k}.txt", "w") as f:
+        f.write("r" * 1000)
+stockage.synchroniser(attendre=True)
+with open(f"{A}/r0.txt", "w") as f:  # une copie complète en vol (Chromium : celle d'une écriture précédente)
+    f.write("r0 changé")
+stockage.synchroniser()
+t = time.perf_counter()
+with open(f"{A}/ferme.txt", "w") as f:
+    f.write("écrit puis onglet fermé")
+duree = (time.perf_counter() - t) * 1000
+print(json.dumps({"duree_ms": round(duree, 2), "mtime": os.stat(f"{A}/ferme.txt").st_mtime}))
+js.partir()
+`);
 } else {
   // premier passage : A et B remplis (sous-dossiers compris) puis copiés ; F5 : une page neuve sur la même base, qui
   // remonte A puis B, comme l'application qui en monte deux

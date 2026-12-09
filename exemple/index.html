@@ -15,18 +15,24 @@
 // python -m http.server à la racine) : le gabarit js/gabarit.html, plus ?auto qui clique le bouton et attend l'écho.
 // ?sw=VERSION (tests/test_web.py, test_service_worker) : le service worker de qtpy6 (exemple/sw.js, que le test sert depuis
 // qtpy6/web/js/sw.js), le worker sur Pyodide-Qt comme la page (ses jumeaux .br/.gz), et ce qui est chargé confié au cache.
-import { preparer, print, rendu, service_worker } from "../qtpy6/web/js/qtpy6web.js";
+import { lancer, preparer, print, rendu, service_worker } from "../qtpy6/web/js/qtpy6web.js";
 window.etat = "en cours";
 const attente = document.getElementById("attente"), qt = document.getElementById("qt");
 const params = new URLSearchParams(location.search);
 const garder = params.has("sw") ? service_worker("./sw.js?v=" + params.get("sw"), { cache: "exemple", pyodide: "./pyodide-qt/" })
                                 : undefined;
-try {
+try { page: {
   const py = await preparer(qt, {
     indexURL: "./pyodide-qt/",
     archives: [{ url: "./app.zip", dossier: "/home/pyodide/app" }],
     sur_ligne: l => attente.textContent = l,
   });
+  if (params.has("nuage")) {  // ?nuage=PORT,MODE,… : tests/test_nuage_navigateur.py, nuage.py lancé comme un script natif
+    qt.hidden = false; attente.remove();
+    lancer(py, "/home/pyodide/app/nuage.py", params.get("nuage").split(","));
+    window.etat = "nuage";
+    break page;
+  }
   const t0 = performance.now();
   if (garder) py.runPython('import compteur; compteur.PYODIDE_WORKER = "pyodide-qt/"');
   py.pyimport("compteur").demarrer();
@@ -65,5 +71,5 @@ f.grab().save("/capture.png")
   garder?.(u => u.startsWith(new URL("./", location.href).href));  // Pyodide-Qt et app.zip, pas qtpy6web.js (hors de la portée)
   print("tas wasm : " + (py._module.HEAPU8.length / 1048576).toFixed(0) + " Mio");
   if (window.etat != "glisse") window.etat = "fini";
-} catch (e) { print("ERREUR " + (e.message || e)); console.error(e); window.etat = "erreur"; }
+} } catch (e) { print("ERREUR " + (e.message || e)); console.error(e); window.etat = "erreur"; }
 </script></body></html>

@@ -4,7 +4,8 @@ miroir d'un support distant ([CAD-7], étape 2).
 ``Miroir(dossier, support)`` surveille le dossier (``QFileSystemWatcher``, sur le disque d'un bureau comme dans le
 système de fichiers de la page), regroupe les changements d'une rafale (``delai``), les constate (``observer``) et lance
 une synchronisation en tâche de fond ; une passe régulière (``intervalle``) rapporte ce que les autres appareils ont
-envoyé. Une application qui sait mieux (enregistrement long, renommage) peut encore appeler les ``signaler_*`` de
+envoyé ; une passe que le réseau a coupée est reprise au bout de deux secondes, puis quatre, huit…, jusqu'à la
+passe régulière. Une application qui sait mieux (enregistrement long, renommage) peut encore appeler les ``signaler_*`` de
 ``miroir.sync`` : ils priment sur ce que la surveillance devine.
 
 La tâche de fond tourne sur la boucle de Pyodide dans la page ; sur un bureau, sur une boucle de QtAsyncio que porte la
@@ -25,6 +26,9 @@ from .support import Support
 from .synchroniseur import Synchroniseur
 
 _boucle: list[asyncio.AbstractEventLoop] = []
+
+
+REPRISE = 2000  # ms : la première reprise après une passe que le réseau a coupée
 
 
 def _courante(boucle: asyncio.AbstractEventLoop, rappel: Callable[..., Any]) -> Callable[..., Any]:
@@ -106,6 +110,10 @@ class Miroir(QObject):
         self._regulier = QTimer(self, interval=intervalle)
         self._regulier.timeout.connect(self.lancer)
         self._regulier.start()
+        self._reprise = QTimer(self, singleShot=True)   # après une passe qui n'a pas pu tout faire (réseau coupé)
+        self._reprise.timeout.connect(self.lancer)
+        self._attente = REPRISE
+        self._fini = False               # terminer() appelé : plus de reprise
         self._suivre()
         self.lancer()                    # ce qui a changé pendant l'arrêt, et ce que les autres ont envoyé
 
@@ -144,14 +152,21 @@ class Miroir(QObject):
         self.sync.observer()
         self._suivre()
         self.synchronise.emit(ok)
+        if ok:
+            self._attente = REPRISE
+        elif not self._encore and not self._fini:  # de deux secondes en deux fois plus, jusqu'à la passe régulière
+            self._reprise.start(self._attente)
+            self._attente = min(2 * self._attente, self._regulier.interval())
         if self._encore:
             self._encore = False
             self._tache = en_fond(self._passe())
 
     async def terminer(self) -> bool:
         """À la fermeture : attend la passe en cours, puis en fait une dernière ; True si tout est parti."""
+        self._fini = True
         self._rafale.stop()
         self._regulier.stop()
+        self._reprise.stop()
         if self._tache is not None and not self._tache.done():
             await asyncio.gather(self._tache, return_exceptions=True)
         self.sync.observer()

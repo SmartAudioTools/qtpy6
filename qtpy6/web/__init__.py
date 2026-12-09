@@ -65,6 +65,14 @@ def navigateur():
     return sys.platform == "emscripten"
 
 
+def recharger() -> None:
+    """L'onglet rechargé : l'application relancée à la même adresse (rien ne revient de cet appel) ; sa session
+    (``QGuiApplication.isSessionRestored()``, ``QStandardPaths.RuntimeLocation``) survit (``_session_de_l_onglet``)."""
+    import js  # noqa: PLC0415 - voir la docstring du module
+
+    js.location.reload()
+
+
 def options_de_la_page() -> list[str]:
     """Les paramètres de l'adresse de la page en options de ligne de commande : ``?essai=3&plein`` donne
     ``["--essai=3", "--plein"]``, que ``QCoreApplication.arguments()`` (ou un ``QCommandLineParser``) rend comme sur un
@@ -87,7 +95,7 @@ def page_des_options(arguments) -> str:
 
 
 def application(polices: str | os.PathLike[str] | None = None, defaut: QFont | tuple | None = None,
-                persistant: str | os.PathLike[str] | None = None, disque: bool = False) -> QApplication:
+                persistant: str | os.PathLike[str] | None = None, disque: bool = False, nuage: Any = None) -> QApplication:
     """La QApplication du processus, créée au besoin et rendue ; une QApplication créée ailleurs (la SpyderApplication de
     Spyder) est préparée de même, une seule fois. Hors session graphique (ni DISPLAY ni WAYLAND_DISPLAY),
     ``QT_QPA_PLATFORM`` passe à ``offscreen`` : les tests et les exports tournent sans écran. Dans le navigateur, Qt n'a
@@ -102,6 +110,9 @@ def application(polices: str | os.PathLike[str] | None = None, defaut: QFont | t
     réel de son disque, retrouvé d'une séance à l'autre (``stockage.monter``) ; sans effet en natif, ni sous Firefox.
     Dans le navigateur, ce dossier devient aussi la maison de l'utilisateur (``_maison``) : les emplacements standard de
     Qt, ses réglages et sa corbeille y survivent au rechargement, comme sur le disque d'un bureau.
+    ``nuage`` (un support de ``qtpy6.miroir``, ``SupportDropbox`` par exemple) tient en plus ce dossier en miroir du
+    nuage, en natif comme dans le navigateur (``_miroir``) : ce que l'application y écrit, renomme ou supprime part, ce
+    que les autres appareils y mettent arrive, sans qu'elle le sache ; rien ne se perd (``qtpy6/miroir/README.md``).
     Partout, le ramasse-miettes ne passe plus qu'entre deux événements (``_ramasser``)."""
     from qtpy6.QtGui import QFont, QFontDatabase  # noqa: PLC0415 - voir la docstring du module
     from qtpy6.QtWidgets import QApplication  # noqa: PLC0415
@@ -144,6 +155,10 @@ def application(polices: str | os.PathLike[str] | None = None, defaut: QFont | t
             os.makedirs(persistant, exist_ok=True)
     if persistant is not None and navigateur():
         _maison(persistant)
+    if nuage is not None:
+        if persistant is None:
+            raise ValueError("application(nuage=…) : le dossier persistant est le cache du nuage")
+        _miroir(app, persistant, nuage)
     if neuve and navigateur():
         from . import boite_noire  # noqa: PLC0415
 
@@ -178,6 +193,34 @@ def _titre_de_la_page(app):
         poser(fenetre.title())
     app.focusWindowChanged.connect(focus)
     focus(app.focusWindow())
+
+
+MIROIRS: dict[str, Any] = {}  # dossier persistant -> son qtpy6.miroir.qt.Miroir
+
+
+def _miroir(app: QApplication, dossier: str | os.PathLike[str], nuage: Any) -> None:
+    """Le dossier ``dossier`` en miroir de ``nuage``, une fois. Il se lance une fois le dossier restauré (``monter``). En
+    natif, une passe part à la fermeture (``aboutToQuit``), attendue cinq secondes au plus : ce qui n'est pas parti attend
+    le lancement suivant, au journal du miroir ; le miroir n'est pas arrêté, parce que ``aboutToQuit`` vient aussi de
+    chaque ``requete.executer`` (``QtAsyncio.run``) sans que l'application se ferme. Dans le navigateur, rien ne peut attendre la fermeture de l'onglet : ce
+    qui y était écrit est dans IndexedDB et part à la visite suivante."""
+    from qtpy6.miroir.qt import Miroir  # noqa: PLC0415
+
+    if str(dossier) in MIROIRS:
+        return
+    miroir = MIROIRS[str(dossier)] = Miroir(dossier, nuage, parent=app)
+    if navigateur():
+        return
+
+    def derniere_passe() -> None:
+        from qtpy6.QtCore import QDeadlineTimer, QEventLoop  # noqa: PLC0415
+
+        miroir.lancer()
+        fin = QDeadlineTimer(5000)
+        while miroir.occupe() and not fin.hasExpired():
+            app.processEvents(QEventLoop.ProcessEventsFlag.AllEvents, 50)
+
+    app.aboutToQuit.connect(derniere_passe)
 
 
 def _maison(dossier: str | os.PathLike[str]) -> None:

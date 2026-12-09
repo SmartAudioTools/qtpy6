@@ -206,8 +206,9 @@ def monter(dossier: str | os.PathLike[str], disque: bool = False) -> None:
     """Range le dossier ``dossier`` dans IndexedDB (IDBFS d'Emscripten) et y remet ce qu'une visite précédente y avait
     laissé : l'application continue d'y lire et d'y écrire des fichiers ordinaires, et le navigateur les recopie seul
     dans IndexedDB après chaque écriture (``autoPersist`` d'Emscripten : à la fermeture d'un fichier écrit, à une
-    création, une suppression, un renommage ; une copie à la fois, lancée au tour de boucle suivant, les écritures venues
-    pendant une copie en relancent une seule à sa fin). ``synchroniser(attendre=True)`` reste là pour qui doit être sûr
+    création, une suppression, un renommage ; la copie part dans la tâche même de l'écriture, une transaction validée
+    aussitôt, si bien qu'un onglet fermé juste après ne la perd pas ; une dernière part à ``pagehide`` et quand la page
+    se cache ; tant qu'une copie est en vol, et seulement alors, ``beforeunload`` retient la page). ``synchroniser(attendre=True)`` reste là pour qui doit être sûr
     que tout est copié. Le dossier doit être vide ou absent (le montage cache ce qu'il contenait : les
     fichiers livrés avec l'application vont ailleurs, et l'application les recopie au premier lancement). Demande aussi
     au navigateur de ne pas effacer ce stockage quand la place manque (``navigator.storage.persist``, que Firefox
@@ -265,6 +266,14 @@ _IDBFS_JS = r"""
   const I = FS.filesystems.IDBFS;
   if (I.qtpy6) return I.qtpy6;
   const restaurerTout = I.syncfs;  // getLocalSet, getRemoteSet, reconcile : sûr dans la file, sur un dossier neuf
+  // Copies en vol, toutes bases : la page n'est retenue (beforeunload) que pendant l'une d'elles, jamais une fois tout écrit.
+  let vol = 0;
+  const retenir = (e) => { e.preventDefault(); e.returnValue = ""; };
+  const enVol = (n) => {
+    vol += n;
+    if (n > 0 && vol === 1) addEventListener("beforeunload", retenir);
+    if (vol === 0) removeEventListener("beforeunload", retenir);
+  };
   const enfiler = (mount, travail) => {
     const file = (mount.qtpy6File ??= []);
     const suivant = () => { if (file.length) file[0](() => { file.shift(); suivant(); }); };
@@ -285,24 +294,68 @@ _IDBFS_JS = r"""
         if (!r || r.timestamp.getTime() !== t || t >= avant)
           I.loadLocalEntry(k, (e2, entree) => { if (e2) throw e2; mises.push([k, entree]); });
       }
-      if (!mises.length && !effaces.length) return fini(null);
+      const cles = new Set(Object.keys(local.entries));
+      if (!mises.length && !effaces.length) { mount.qtpy6Cles = cles; return fini(null); }
       tx = remote.db.transaction([I.DB_STORE_NAME], "readwrite");
       const store = tx.objectStore(I.DB_STORE_NAME);
       tx.onerror = (e) => e.preventDefault();  // l'annulation suit, onabort la dit
-      tx.onabort = () => fini(tx.error || new Error("copie IndexedDB annulée"));
-      tx.oncomplete = () => fini(null);
+      tx.onabort = () => { enVol(-1); fini(tx.error || new Error("copie IndexedDB annulée")); };
+      tx.oncomplete = () => { enVol(-1); mount.qtpy6Cles = cles; fini(null); };
       for (const [k, entree] of mises) store.put(entree, k);  // clonées ici même : l'état de cet instant
       for (const k of effaces) store.delete(k);
+      enVol(+1);  // après les put : un put qui lève (catch ci-dessous) ne laisse pas beforeunload armé
     } catch (e) {
       if (tx) { tx.onabort = null; tx.oncomplete = null; try { tx.abort(); } catch (x) {} }
       return fini(e);
     }
   });
   const copierSeul = (mount, populate, cb) => copier(mount, cb);
-  const restaurer = (mount, populate, cb) => restaurerTout(mount, true, (err) => { mount.qtpy6Instant = Date.now(); cb(err); });
-  I.syncfs = (mount, populate, cb) => enfiler(mount, (libre) =>
-    (populate ? restaurer : copierSeul)(mount, populate, (err) => { libre(); cb(err); }));
-  I.queuePersist = (mount) => {  // autoPersist : une copie prévue à la fois, prise à son départ
+  const restaurer = (mount, populate, cb) => restaurerTout(mount, true, (err) => {
+    mount.qtpy6Instant = Date.now();
+    if (!err) I.getLocalSet(mount, (e, l) => { if (!e) mount.qtpy6Cles = new Set(Object.keys(l.entries)); });
+    cb(err);
+  });
+  // La copie dans la tâche même de l'écriture : la base est ouverte, ses clés connues (restauration ou copie complète
+  // finie) ; liste, contenus (loadLocalEntry : l'enregistrement qu'IDBFS relit, date comprise), mises et effacements
+  // dans une transaction créée tout de suite et validée (commit) : rien n'attend un tour de boucle, un onglet fermé
+  // aussitôt ne la perd plus (Chromium abandonnait la copie différée, [CAD-7] W1357). Une annulation rend la main à la
+  // copie complète, qui relit la base.
+  const immediate = (mount) => {
+    const db = I.dbs[mount.mountpoint], cles = mount.qtpy6Cles;
+    if (!db || !cles) return false;
+    let local = null;
+    I.getLocalSet(mount, (e, l) => { if (e) throw e; local = l; });
+    const avant = mount.qtpy6Instant ?? 0, mises = [];
+    for (const [k, e] of Object.entries(local.entries))
+      if (!cles.has(k) || e.timestamp.getTime() >= avant)
+        I.loadLocalEntry(k, (e2, entree) => { if (e2) throw e2; mises.push([k, entree]); });
+    const effaces = [...cles].filter((k) => !local.entries[k]);
+    mount.qtpy6Instant = Date.now();
+    if (!mises.length && !effaces.length) return true;
+    const tx = db.transaction([I.DB_STORE_NAME], "readwrite"), store = tx.objectStore(I.DB_STORE_NAME);
+    mount.qtpy6Cles = new Set(Object.keys(local.entries));
+    enVol(+1);
+    tx.onerror = (e) => e.preventDefault();
+    tx.onabort = () => {
+      enVol(-1);
+      console.warn("qtpy6.web.stockage : copie IndexedDB annulée", tx.error);
+      mount.qtpy6Cles = null;           // la copie complète relira la base
+      differee(mount);
+    };
+    tx.oncomplete = () => {
+      enVol(-1);
+      // signal observable (tests, sondes) : chemin -> nombre de copies immédiates validées qui l'ont écrit
+      const s = (globalThis.qtpy6Stockage ??= { commises: {} });
+      for (const [k] of mises) s.commises[k] = (s.commises[k] ?? 0) + 1;
+    };
+    try {
+      for (const [k, entree] of mises) store.put(entree, k);
+      for (const k of effaces) store.delete(k);
+    } catch (e) { tx.abort(); throw e; }  // onabort : beforeunload retiré, copie complète
+    if (tx.commit) tx.commit();
+    return true;
+  };
+  const differee = (mount) => {  // la copie complète : une prévue à la fois, prise à son départ
     if (mount.qtpy6Prevue) return;
     mount.qtpy6Prevue = true;
     setTimeout(() => enfiler(mount, (libre) => {
@@ -310,6 +363,22 @@ _IDBFS_JS = r"""
       copier(mount, (err) => { if (err) console.warn("qtpy6.web.stockage : copie IndexedDB refusée", err); libre(); });
     }), 0);
   };
+  const montes = new Set();
+  I.syncfs = (mount, populate, cb) => enfiler(mount, (libre) =>
+    (populate ? restaurer : copierSeul)(mount, populate, (err) => { libre(); cb(err); }));
+  I.queuePersist = (mount) => {  // autoPersist : tout de suite si possible, sinon la copie complète
+    montes.add(mount);
+    // une copie en vol a pris sa liste et ses contenus avant cette écriture : la copie immédiate ne l'attend pas (la page
+    // peut partir avant elle), et une copie complète la suit quand même
+    const enVolSurCeMontage = !!(mount.qtpy6File && mount.qtpy6File.length);
+    let fait = false;
+    try { fait = immediate(mount); } catch (e) { console.warn("qtpy6.web.stockage : copie immédiate impossible", e); }
+    if (!fait || enVolSurCeMontage) differee(mount);
+  };
+  // Page quittée ou cachée (mobile : beforeunload n'y part pas) : une dernière copie, dans la tâche même.
+  const partir = () => { for (const m of montes) I.queuePersist(m); };
+  addEventListener("pagehide", partir);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") partir(); });
   I.qtpy6 = { restaurer: (chemin, cb) => I.syncfs(FS.lookupPath(chemin).node.mount, true, (err) => cb(err ? String(err) : null)) };
   return I.qtpy6;
 }

@@ -16,6 +16,24 @@ Ce paquet est la pièce B du chantier [CAD-7] de SmartTeacher (plan : `SmartTeac
 - `qt.py` : le miroir dans une application Qt. `Miroir(dossier, support)` surveille le dossier (`QFileSystemWatcher`), regroupe une rafale (`delai`), observe et lance une passe en tâche de fond, plus une passe régulière (`intervalle`) pour ce que les autres envoient ; `terminer()` fait la dernière à la fermeture. `en_fond(coroutine)` lance une tâche sur la boucle qui tourne (Pyodide dans la page) ou, sur un bureau, sur `boucle()` : une boucle de QtAsyncio portée par la boucle d'événements de Qt, sans `run_forever` (chaque rappel se pose « boucle courante » ; la boucle survit à `aboutToQuit`, que `requete.executer` émet à chaque appel).
 - `temporaires.py` reconnaît les fichiers temporaires (QSaveFile, Office, LibreOffice, etc.) et fabrique les noms de conflit. `chemins.py` normalise les chemins et gère la casse.
 
+## Dans une application : `application(persistant=…, nuage=…)`
+
+Une application écrite pour le bureau passe telle quelle sur le web : elle lit et écrit dans le dossier `persistant`
+avec `open`, `QFile`, `QSaveFile`, sans rien savoir du nuage. Avec `nuage=` (un support : `SupportDropbox`, …), ce
+dossier devient le cache local d'un `Miroir` : dans la page, le système de fichiers persistant du navigateur ; sur un
+bureau, le dossier lui-même, avec une dernière passe (cinq secondes au plus) à la fermeture. `nuage=` sans `persistant=`
+est refusé. Un fichier écrit hors ligne, ou dont l'onglet a été fermé aussitôt, reste dans le cache et part à la passe
+suivante : à la reprise du réseau (deux secondes, puis quatre, huit…, jusqu'à la passe régulière) ou à la visite suivante.
+
+## Deux appareils
+
+Deux appareils qui modifient le même fichier entre deux synchronisations (l'un hors ligne, ou les deux en même temps) :
+la version arrivée la PREMIÈRE dans le nuage garde le nom ; l'autre est gardée à côté, « nom (conflit du JJ-MM
+HHhMM).ext », envoyée dans le nuage et rapatriée sur tous les appareils. Aucune version ne se perd et aucune n'en
+écrase une autre (l'écriture est conditionnelle à la révision connue). Ce n'est pas « le dernier gagne » : le dernier
+arrivé trouverait sa version sous le nom alors que les autres appareils ont déjà vu et peut-être retravaillé la
+première (choix du 06/12/2026, ci-dessous, et usage de Dropbox). Test : `test_application_nuage.py`.
+
 ## Tests
 
     P=/DATA/Python/SmartPython/CachyOS/versions/SmartPython/bin/python
@@ -28,6 +46,7 @@ La suite compte 129 tests à quatre graines (98 avant l'intégration à Qt, 73 a
 - les défauts relevés par la relecture indépendante (`test_relecture.py`, sortie rouge dans `relecture_rouges.log`) : fichier illisible, temporaire déclaré et journal corrompu, fichier ouvert puis renommé, renommage de casse, nom non UTF-8, journal illisible, purge partielle du cache (20 fichiers purgés : 0 suppression distante, 20 rapatriés), suppression vue en session qui part même après un redémarrage, plantage entre l'unlink et l'intention (rien ne part, le fichier revient), renommage sur un nom connu puis effacé hors session (graines 123 et 171 : rien ne part), aller-retour de renommage (graine 102 : convergence), absence non vue sous une autre casse que celle du support (graine 194 : convergence) ;
 - une suite au hasard (`test_aleatoire.py`) : deux caches et un support, avec des coupures, des redémarrages, des caches vidés et des suppressions faites application fermée (le fichier doit revenir ; la version n'est excusée que si aucune autre copie n'existait). Elle est rejouable, et ses variables sont `MIROIR_GRAINES="1,2,3"` et `MIROIR_OPS=3000`. Une graine paire joue un support insensible à la casse. Chaque graine joue aussi le support Dropbox contre le faux (`MIROIR_SUPPORTS="memoire,dropbox"`). `test_suite_au_hasard_sans_signal` rejoue la partie avec la moitié des gestes non signalés, rattrapés par `observer()` (deux pertes trouvées ainsi et corrigées : un renommage vers un nom connu traduit en suppression, un fichier rapatrié puis effacé entre deux observations) ;
 - `test_observer.py` (gestes non signalés, un par cas) et `test_qt.py` (le `Miroir` sous la boucle de Qt, sans signal ; survie à `requete.executer`).
+- `test_application_nuage.py` (`application(nuage=…)` sur un bureau, deux appareils) et `tests/test_nuage_navigateur.py` (dans Firefox et Chromium, sur le faux Dropbox servi en HTTP local : onglet fermé aussitôt l'écriture faite réseau coupé, puis réseau coupé et rendu sans recharger).
 
 Deux journaux de tests sont gardés dans `SmartTeacher_essais/cad7/` :
 
@@ -37,7 +56,6 @@ Deux journaux de tests sont gardés dans `SmartTeacher_essais/cad7/` :
 ## Ce qui reste
 
 - L'essai réel de Dropbox (`essai_dropbox.py`, par le compte du professeur). Le mode OAuth PKCE (compte personnel). OneDrive, Google Drive. Google Drive n'a pas d'écriture conditionnelle atomique (voir le § 11 du plan).
-- Le branchement dans `qtpy6.web.application(persistant=…, nuage=…)` et l'essai dans le navigateur (onglet fermé aussitôt après une écriture, réseau coupé puis rendu ; Firefox et Chromium).
 - Un temporaire de QSaveFile n'a pas besoin d'être déclaré : son nom (six caractères après le dernier point) le fait reconnaître, et `observer()` l'ignore ; `signaler_temporaire` reste pour un temporaire nommé autrement.
 
 ## Limites connues

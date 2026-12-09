@@ -214,8 +214,13 @@ Le plus souvent rien : `construire` et le script tel quel. Ce qui reste différe
    survivre passe par `stockage.ecrire` (du texte), ou par le dossier `persistant` de `application(persistant=chemin)` :
    un dossier du disque en natif, le même chemin rangé dans IndexedDB dans le navigateur (`stockage.monter`), d'où
    reviennent au lancement les fichiers de la visite précédente, et où le navigateur recopie seul chaque écriture
-   (`autoPersist` d'IDBFS : à la fermeture d'un fichier écrit, à une création, une suppression, un renommage ; une copie
-   à la fois, lancée au tour de boucle suivant). L'application y lit et y écrit des fichiers ordinaires, `open`,
+   (`autoPersist` d'IDBFS : à la fermeture d'un fichier écrit, à une création, une suppression, un renommage : la
+   copie part dans la tâche même de l'écriture, une transaction validée aussitôt ; une copie complète la suit quand une
+   autre est en vol ; une dernière part à `pagehide` et quand la page se cache ; `beforeunload` ne retient la page que
+   pendant une copie en vol, jamais une fois tout écrit). Chromium abandonne pourtant une transaction validée si le
+   document est détruit avant que la base l'ait écrite : un onglet fermé dans les millisecondes qui suivent l'écriture
+   peut la perdre (18 essais sur 20 gardés, charge 44 sur 20 cœurs, 09/12/2026 ; mesure rejouable
+   `essais/fermeture_chromium/mesure.sh`) ; Firefox la garde. L'application y lit et y écrit des fichiers ordinaires, `open`,
    `os.listdir`, `os.remove`, sans savoir où elle tourne ; `stockage.synchroniser(attendre=True)` pour qui doit être sûr
    que tout est copié avant de poursuivre. Le dossier est vide au montage, qui cache son contenu : les fichiers livrés
    avec l'application se recopient dedans au premier lancement. Éprouvé dans Firefox le 01/10/2026 (écriture, copie,

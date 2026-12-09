@@ -174,6 +174,15 @@ def test_chaque_copie_validee_est_le_dossier_a_un_instant():
     Aucun état validé de la base ne doit avoir un journal plus récent qu'un fichier."""
     r = idbfs("ordre")
     assert r["copies"] == 20 and r["etats"] >= r["copies"] and r["incoherents"] == 0 and r["final"], r
+    # beforeunload : armé pendant chaque copie, jamais laissé une fois tout écrit (aucune boîte « quitter la page ? »)
+    assert r["retenue"]["armee"] >= r["copies"] and r["retenue"]["restante"] == 0, r
+
+
+def test_un_put_qui_leve_ne_retient_pas_la_page():
+    """Relecture W1357 : un put qui lève (DataCloneError, base fermée) dans la copie complète sortait par son catch
+    sans retirer beforeunload : « quitter la page ? » à chaque fermeture, même tout écrit."""
+    r = idbfs("put-leve")
+    assert r["restant"] == 0 and r["retenue"] == 0 and r["ecrit"] == "après les erreurs", r
 
 
 def test_temoin_sans_correction_le_journal_devance_les_fichiers(sans_correction):
@@ -191,3 +200,20 @@ def test_deux_montages_se_restaurent_apres_un_rechargement():
 
 def test_temoin_sans_correction_le_second_montage_echoue(sans_correction):
     assert "undefined" in idbfs("recharge", sans_correction)["montages"]["B"]
+
+
+def test_onglet_ferme_dans_la_tache_de_l_ecriture():
+    """Défaut 3 ([CAD-7], W1357, mesuré dans Chromium : 5 pertes sur 6) : la copie d'autoPersist partait au tour de
+    boucle suivant, puis lisait la base avant d'écrire ; un onglet fermé juste après l'écriture la perdait. La copie
+    se fait maintenant dans la tâche même ; la page neuve retrouve le fichier par le montage ordinaire, date comprise."""
+    r = idbfs("fermeture")
+    assert r["relu"] == "écrit puis onglet fermé" and r["mtime_relu"] == r["mtime"] and r["n"] == 201, r
+
+
+def test_temoin_sans_copie_immediate_l_onglet_ferme_perd_le_fichier(tmp_path):
+    texte = Path(stockage.__file__).read_text(encoding="utf-8")
+    sans = texte.replace("try { fait = immediate(mount); }", "try { fait = false; }")
+    assert sans != texte
+    (tmp_path / "stockage.py").write_text(sans, encoding="utf-8")
+    assert idbfs("fermeture", tmp_path / "stockage.py")["relu"] is None
+

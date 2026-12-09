@@ -89,3 +89,40 @@ def test_survit_a_requete_executer(tmp_path: Path) -> None:
     assert attendre(lambda: espace.contenus() == {"apres.txt": b"ok"})
     m.deleteLater()
 
+
+
+def test_pas_de_reprise_apres_terminer(tmp_path: Path) -> None:
+    """Relecture W1357 : la passe attendue par terminer() échouait (réseau coupé) et réarmait la reprise après son
+    arrêt ; le miroir fermé repartait toutes les 2, 4, 8 s."""
+    application()
+    support = SupportMemoire(EspaceMemoire(), coupe=True, pas_max=50)  # la passe dure : terminer() l'attend
+    (tmp_path / "A").mkdir()
+    (tmp_path / "A" / "f.txt").write_bytes(b"x")
+    m = Miroir(tmp_path / "A", support)
+    resultats: list[bool] = []
+    m.synchronise.connect(resultats.append)
+    assert m.occupe()
+    t = en_fond(m.terminer())
+    assert attendre(t.done) and False in resultats
+    n = len(resultats)
+    attendre(lambda: False, delai=3)                 # la reprise partirait à 2 s
+    assert len(resultats) == n and not m.occupe(), resultats
+    m.deleteLater()
+
+
+def test_reprise_apres_une_coupure(tmp_path: Path) -> None:
+    """Réseau coupé pendant une écriture : la passe échoue, et la suivante part seule deux secondes plus tard, sans
+    attendre la passe régulière d'une minute ([CAD-7], étape 3 : « réseau coupé puis rendu »)."""
+    application()
+    espace = EspaceMemoire()
+    support = SupportMemoire(espace, coupe=True)
+    (tmp_path / "A").mkdir()
+    (tmp_path / "A" / "hors_ligne.txt").write_bytes(b"pendant la coupure")
+    m = Miroir(tmp_path / "A", support)
+    resultats: list[bool] = []
+    m.synchronise.connect(resultats.append)
+    assert attendre(lambda: False in resultats)
+    attendre(lambda: False, delai=1)                 # plus rien ne bouge dans le dossier : seule la reprise relance
+    support.coupe = False
+    assert attendre(lambda: espace.contenus().get("hors_ligne.txt") == b"pendant la coupure", delai=6)
+    m.deleteLater()

@@ -52,7 +52,7 @@ async def envoyer(url: str, entetes: dict[str, str], corps: bytes | None, delai:
     def fini() -> None:
         statut = reponse.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
         rendu: tuple[int | None, bytes, dict[str, str]] = (None, b"", {})
-        if statut is not None:
+        if statut:                       # None sur un bureau, 0 dans la page (Qt-WASM) : l'hôte n'a pas répondu
             rendu = (int(statut), bytes(reponse.readAll().data()),
                      {bytes(n.data()).decode("latin-1").lower(): bytes(v.data()).decode("utf-8", "replace")
                       for n, v in reponse.rawHeaderPairs()})
