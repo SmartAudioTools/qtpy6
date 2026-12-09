@@ -4,8 +4,12 @@ Dropbox des tests du miroir (``tests/miroir/faux_dropbox.py``), servi en HTTP lo
 
 - Onglet fermé aussitôt l'écriture faite, réseau coupé pendant ce temps : rien n'a pu partir ; à la visite suivante, le
   fichier est dans le nuage, identique.
-- Réseau coupé pendant l'écriture, puis rendu, sans recharger : le fichier part seul (reprise du miroir)."""
+- Réseau coupé pendant l'écriture, puis rendu, sans recharger : le fichier part seul (reprise du miroir).
 
+La boîte de fichiers dessinée par Qt (``application(lecteurs=…)``, ``exemple/nuage.py boite_…``) : un ``QFileDialog``
+ordinaire enregistre dans le nuage ou y ouvre un fichier ; un envoi échoué est dit au lancement suivant, puis repris."""
+
+import contextlib
 import http.server
 import json
 import os
@@ -30,8 +34,8 @@ class Nuage:
     """Le faux Dropbox derrière un serveur HTTP : ``/api/…`` et ``/content/…`` deviennent ses deux hôtes ; ``coupe`` : la
     connexion se ferme sans réponse, comme un réseau absent."""
 
-    def __init__(self) -> None:
-        self.faux, self.coupe, verrou = FauxDropbox("/Essai nuage"), False, threading.Lock()
+    def __init__(self, racine: str = "/Essai nuage") -> None:
+        self.faux, self.coupe, verrou = FauxDropbox(racine), False, threading.Lock()
         nuage = self
 
         class Gestionnaire(http.server.BaseHTTPRequestHandler):
@@ -147,3 +151,62 @@ def test_le_nuage_dans_le_navigateur(moteur):
         navigateur.quit()
         page.shutdown()
         nuage.serveur.shutdown()
+
+
+@contextlib.contextmanager
+def banc_boite(moteur):
+    """Le serveur de la page et un faux Dropbox à la racine « /Essai boite » ; rend ``(nuage, base, ouvrir)`` où ``base``
+    est l'URL de la page sans mode et ``ouvrir(mode)`` la charge dans le navigateur (le même tout au long)."""
+    subprocess.run([sys.executable, "exemple/construire.py"], cwd=RACINE, check=True, capture_output=True, timeout=120)
+
+    class Silencieux(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+    page = http.server.ThreadingHTTPServer(("127.0.0.1", 0), lambda *a: Silencieux(*a, directory=str(RACINE)))
+    threading.Thread(target=page.serve_forever, daemon=True).start()
+    nuage = Nuage("/Essai boite")
+    base = f"http://127.0.0.1:{page.server_port}/exemple/index.html?nuage={nuage.port},"
+    navigateur = ouvrir(moteur, base + "boite")
+    try:
+        yield nuage, base, navigateur
+    finally:
+        navigateur.quit()
+        page.shutdown()
+        nuage.serveur.shutdown()
+
+
+@pytest.mark.skipif(not (RACINE / "exemple" / "pyodide-qt").exists(), reason="Pyodide-Qt (hebergement/telecharger.sh) requis")
+@pytest.mark.parametrize("moteur", MOTEURS)
+def test_la_boite_enregistre_et_ouvre_dans_le_nuage(moteur):
+    with banc_boite(moteur) as (nuage, base, navigateur):
+        assert attendre(lambda: "présents" in journal(navigateur), 90), journal(navigateur)
+        # (a) un QFileDialog.getSaveFileName ordinaire, piloté comme un utilisateur : le fichier arrive dans le nuage
+        aller(navigateur, base + "boite_ecrire,boite.txt," + quote("écrit par la boîte"))
+        assert attendre(lambda: "écrit boite.txt" in journal(navigateur), 90), journal(navigateur)
+        assert attendre(lambda: nuage.contenu("boite.txt") == "écrit par la boîte".encode(), 60), journal(navigateur)
+        # (b) un QFileDialog.getOpenFileName sur un fichier posé par un autre appareil : contenu rapatrié, juste
+        nuage.faux.poser("/Essai boite/ailleurs.txt", "posé ailleurs".encode())
+        aller(navigateur, base + "boite_ouvrir,ailleurs.txt")
+        assert attendre(lambda: "lu posé ailleurs" in journal(navigateur), 90), journal(navigateur)
+
+
+@pytest.mark.skipif(not (RACINE / "exemple" / "pyodide-qt").exists(), reason="Pyodide-Qt (hebergement/telecharger.sh) requis")
+@pytest.mark.parametrize("moteur", MOTEURS)
+def test_la_boite_dit_l_envoi_echoue_puis_le_reprend(moteur):
+    with banc_boite(moteur) as (nuage, base, navigateur):
+        assert attendre(lambda: "présents" in journal(navigateur), 90), journal(navigateur)
+        nuage.coupe = True
+        aller(navigateur, base + "boite_ecrire,coupe.txt,hors%20ligne")
+        assert attendre(lambda: "écrit coupe.txt" in journal(navigateur), 90), journal(navigateur)
+        assert attendre(lambda: commise(navigateur, "/coupe.txt"), 30, 0.02), journal(navigateur)
+        time.sleep(3)
+        assert nuage.contenu("coupe.txt") is None
+        # la page rechargée, réseau toujours coupé : le message du lancement nomme le fichier
+        aller(navigateur, base + "boite")
+        assert attendre(lambda: "message Envoi au nuage en attente" in journal(navigateur), 90), journal(navigateur)
+        assert "coupe.txt" in journal(navigateur) and "au lancement" in journal(navigateur)
+        assert nuage.contenu("coupe.txt") is None
+        # réseau revenu : l'envoi reprend
+        nuage.coupe = False
+        assert attendre(lambda: nuage.contenu("coupe.txt") == b"hors ligne", 60), journal(navigateur)
