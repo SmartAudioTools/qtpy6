@@ -461,10 +461,17 @@ class Blink:
     """La page dans QtWebEngine hors écran, pilotée par le protocole DevTools : les trois méthodes de Selenium dont la
     sonde se sert (execute_script, save_screenshot, quit), plus `cdp` pour le reste."""
 
-    def __init__(self, url, largeur, hauteur, coupure=None):
+    def __init__(self, url, largeur, hauteur, coupure=None, gpu: bool = True):
+        """``gpu=False`` : --disable-gpu, ni ANGLE ni SwiftShader, pour une page qui n'a pas besoin de WebGL. Le GPU tourne
+        dans l'hôte (QtWebEngine), et sa mort emporte tout : l'essai du service worker du déploiement est mort ainsi le
+        09/12/2026 15:38 (SIGTRAP d'un fil « Chrome_InProcGp », machine chargée, [MS-5]). Avec SwiftShader ces fils sont
+        21, sans lui un seul (la composition logicielle) : moins d'exposition, pas zéro. La sonde garde le GPU : Quick,
+        Graphs et Quick3D rendent par WebGL."""
         import websocket  # noqa: PLC0415 - websocket-client, la dépendance de Selenium
 
         self.coupure = coupure
+        rendu = ("--no-zygote --in-process-gpu --ignore-gpu-blocklist --use-gl=angle --use-angle=swiftshader "
+                 "--enable-unsafe-swiftshader" if gpu else "--no-zygote --disable-gpu")
         relais = (f" --proxy-server=http://127.0.0.1:{coupure.port} --proxy-bypass-list=<-loopback>" if coupure else "")
 
         with socket.socket() as s:
@@ -474,8 +481,7 @@ class Blink:
         env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QTWEBENGINE_DISABLE_SANDBOX="1",
                    # le zygote et le processus GPU veulent des sockets ; WebGL en rendu logiciel (SwiftShader) dans le
                    # processus : avec --disable-gpu, pas de contexte WebGL, Quick/Graphs/Quick3D rendaient vide (11/10/2026)
-                   QTWEBENGINE_CHROMIUM_FLAGS="--no-zygote --in-process-gpu --ignore-gpu-blocklist --use-gl=angle "
-                                              "--use-angle=swiftshader --enable-unsafe-swiftshader" + relais,
+                   QTWEBENGINE_CHROMIUM_FLAGS=rendu + relais,
                    QTWEBENGINE_REMOTE_DEBUGGING=f"127.0.0.1:{port}")
         import tempfile  # noqa: PLC0415
 
@@ -494,14 +500,30 @@ class Blink:
             except (OSError, StopIteration):
                 if self.processus.poll() is not None:
                     erreurs.seek(0)
-                    fin = erreurs.read().decode(errors="replace").strip().splitlines()[-5:]
-                    raise RuntimeError(f"{python} : QtWebEngine n'a pas démarré (code {self.processus.returncode}) :\n"
-                                       + "\n".join(fin)) from None
+                    raise RuntimeError(self.diagnostic(python, erreurs.read().decode(errors="replace"))) from None
                 time.sleep(0.5)
         else:
             raise RuntimeError("QtWebEngine : pas de page DevTools en 60 s")
         self.ws = websocket.create_connection(page["webSocketDebuggerUrl"], suppress_origin=True)
         self.n = 0
+
+    def diagnostic(self, python: str, stderr: str) -> str:
+        """Pourquoi l'hôte est mort, pour le log qui garde l'erreur : code et signal, PID, heure, la commande qui lit son
+        rapport de plantage, et son stderr ENTIER (borné). Chromium release meurt par IMMEDIATE_CRASH (SIGTRAP) sans
+        rien écrire : seul coredumpctl dit alors quel fil est tombé (déploiement du 09/12/2026 15:38, « Chrome_InProcGp »,
+        le GPU dans le processus, [MS-5]) ; cinq lignes de stderr n'en disaient rien."""
+        import resource  # noqa: PLC0415
+        import signal  # noqa: PLC0415
+
+        code, pid = self.processus.returncode, self.processus.pid
+        tue = f", {signal.Signals(-code).name}" if code < 0 and -code in signal.valid_signals() else ""
+        lignes = stderr.strip().splitlines()
+        coupe = f"[… {len(lignes) - 200} lignes plus haut]\n" if len(lignes) > 200 else ""
+        pile = ("" if resource.getrlimit(resource.RLIMIT_CORE)[0] else
+                " ; RLIMIT_CORE vaut 0 ici : pas de pile, seulement le fil tombé (TID)")
+        return (f"{python} : QtWebEngine n'a pas démarré (code {code}{tue}), PID {pid}, mort vers "
+                f"{time.strftime('%d/%m/%Y %H:%M:%S')} ; rapport : coredumpctl info --no-pager {pid}{pile}\n"
+                f"stderr de l'hôte ({len(lignes)} lignes) :\n{coupe}" + "\n".join(lignes[-200:]))
 
     DELAI = 60  # secondes sans réponse avant d'abandonner : sans borne, une page gelée figeait la sonde (un rejeu 2 h muet)
 
