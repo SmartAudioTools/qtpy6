@@ -428,6 +428,15 @@ def glisser(navigateur, x1, y1, x2, y2, pas=10):
     repeint(navigateur)
 
 
+# avant HOTE ([L-111]) : la sonde, et donc le gdb qu'elle lance, peut tracer l'hôte (Yama, ptrace_scope 1 :
+# PR_SET_PTRACER) ; puis l'hôte attend que gdb soit attaché (une ligne de la sonde sur stdin)
+AMORCE = """
+import ctypes as _ctypes, os as _os, sys as _sys
+_ctypes.CDLL(None).prctl(0x59616d61, _os.getppid(), 0, 0, 0)
+_sys.stdin.readline()
+del _ctypes, _os, _sys
+"""
+
 HOTE = """
 import os, sys, time
 from PyQt6.QtCore import QEventLoop, QUrl
@@ -497,8 +506,15 @@ class Blink:
         # cause invisible du seul échec vu (0,9 s, suite complète du 20/10/2026), jamais reproduit depuis
         erreurs = tempfile.TemporaryFile()
         self.choix = os.path.join(tempfile.mkdtemp(prefix="sonde-choix-"), "choix")  # le geste « fichier » -> l'hôte
-        self.processus = subprocess.Popen([python, "-c", HOTE, url, str(largeur), str(hauteur), self.choix], env=env,
-                                          stdout=subprocess.DEVNULL, stderr=erreurs)
+        self.processus = subprocess.Popen([python, "-c", AMORCE + HOTE, url, str(largeur), str(hauteur), self.choix],
+                                          env=env, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=erreurs)
+        try:
+            self.attacher_gdb()
+        except BaseException:  # gdb introuvable au lancement, interruption : ni hôte ni gdb orphelin
+            self.processus.kill()
+            self.processus.wait()
+            self.fermer_gdb()
+            raise
         sans_mandataire = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         for _ in range(120):
             try:
@@ -507,11 +523,17 @@ class Blink:
                 break
             except (OSError, StopIteration):
                 if self.processus.poll() is not None:
+                    self.fermer_gdb()
                     erreurs.seek(0)
                     raise RuntimeError(self.diagnostic(python, erreurs.read().decode(errors="replace"))) from None
                 time.sleep(0.5)
-        else:
-            raise RuntimeError("QtWebEngine : pas de page DevTools en 60 s")
+        else:  # hôte lent, ou arrêté par gdb qui écrit encore sa pile : tué, gdb fini, pile gardée
+            self.processus.kill()
+            self.processus.wait()
+            self.fermer_gdb()
+            erreurs.seek(0)
+            raise RuntimeError("QtWebEngine : pas de page DevTools en 60 s ; "
+                               + self.diagnostic(python, erreurs.read().decode(errors="replace")))
         self.ws = websocket.create_connection(page["webSocketDebuggerUrl"], suppress_origin=True)
         self.n = 0
 
@@ -529,9 +551,70 @@ class Blink:
         coupe = f"[… {len(lignes) - 200} lignes plus haut]\n" if len(lignes) > 200 else ""
         pile = ("" if resource.getrlimit(resource.RLIMIT_CORE)[0] else
                 " ; RLIMIT_CORE vaut 0 ici : pas de pile, seulement le fil tombé (TID)")
+        if self.sans_gdb:
+            gdb = f"sans gdb ({self.sans_gdb}) : une chute signal bloqué (fork de Chromium, [L-111]) restera muette\n"
+        else:
+            self.pile.seek(0)
+            traces = self.pile.read().decode(errors="replace").strip().splitlines()
+            gdb = (f"pile sous gdb ({len(traces)} lignes) :\n" + "\n".join(traces[:1500])
+                   + (f"\n[… {len(traces) - 1500} lignes plus bas]" if len(traces) > 1500 else "") + "\n")
         return (f"{python} : QtWebEngine n'a pas démarré (code {code}{tue}), PID {pid}, mort vers "
                 f"{time.strftime('%d/%m/%Y %H:%M:%S')} ; rapport : coredumpctl info --no-pager {pid}{pile}\n"
-                f"stderr de l'hôte ({len(lignes)} lignes) :\n{coupe}" + "\n".join(lignes[-200:]))
+                f"{gdb}stderr de l'hôte ({len(lignes)} lignes) :\n{coupe}" + "\n".join(lignes[-200:]))
+
+    # gdb ne s'arrête qu'aux signaux fatals : il écrit la pile du fil tombé puis de tous les fils, et repasse le signal à
+    # l'hôte (faulthandler y écrit alors la pile Python, si le signal n'était pas bloqué ; le code de sortie reste celui
+    # du signal). SIGTRAP en « nopass » : ses propres points d'arrêt (chargement d'une bibliothèque) tueraient l'hôte ; un
+    # vrai SIGTRAP (IMMEDIATE_CRASH, [MS-5]) lui est rendu par « signal SIGTRAP ». Symboles chargés à la chute seulement.
+    GDB = ("set pagination off", "set confirm off", "set auto-solib-add off", "set width 0",
+           "handle all nostop noprint pass", "handle SIGINT nostop noprint pass",
+           "handle SIGSEGV SIGBUS SIGILL SIGFPE SIGABRT stop print pass", "handle SIGTRAP stop print nopass",
+           "continue", "sharedlibrary", "bt 40", "info threads", "thread apply all bt 15",
+           "python gdb.execute('signal SIGTRAP' if gdb.selected_inferior().pid and "
+           "int(gdb.parse_and_eval('$_siginfo.si_signo')) == 5 else 'continue')")
+
+    def attacher_gdb(self):
+        """gdb attaché à l'hôte avant qu'il ne charge Qt ([L-111], 10/12/2026). Chromium bloque tous les signaux autour de
+        son fork() ; un SIGSEGV synchrone reçu bloqué, le noyau le remet à l'action par défaut : le gestionnaire de
+        faulthandler ne tourne pas, trois rouges web_chromium_* n'avaient laissé que 3 lignes de stderr. gdb voit le signal
+        avant le noyau. L'hôte (AMORCE) se déclare traçable par la sonde, puis attend sa ligne sur stdin."""
+        import shutil  # noqa: PLC0415
+        import tempfile  # noqa: PLC0415
+
+        self.gdb, self.sans_gdb, self.pile = None, "", tempfile.TemporaryFile()  # lu par diagnostic()
+        chemin = shutil.which("gdb")
+        if not chemin:
+            self.sans_gdb = "gdb absent"
+        else:
+            self.gdb = subprocess.Popen([chemin, "-q", "-nx", "-batch", *(a for c in self.GDB for a in ("-ex", c)),
+                                         "-p", str(self.processus.pid)],
+                                        stdin=subprocess.DEVNULL, stdout=self.pile, stderr=subprocess.STDOUT)
+            fin = time.monotonic() + 30
+            while self.gdb.poll() is None and time.monotonic() < fin:
+                with open(f"/proc/{self.processus.pid}/status", encoding="utf-8") as f:
+                    if f"TracerPid:\t{self.gdb.pid}\n" in f.read():  # gdb lui-même, pas un autre traceur
+                        break
+                time.sleep(0.05)
+            else:
+                self.fermer_gdb()
+                self.pile.seek(0)
+                self.sans_gdb = "gdb n'a pas pu s'attacher : " + " / ".join(
+                    self.pile.read().decode(errors="replace").strip().splitlines()[-3:])
+        try:
+            self.processus.stdin.write(b"\n")
+            self.processus.stdin.close()
+        except BrokenPipeError:
+            pass
+
+    def fermer_gdb(self):
+        """L'hôte mort ou arrêté, gdb finit seul (fin de sa liste) ; borné, puis tué : jamais d'orphelin."""
+        if self.gdb is None:
+            return
+        try:
+            self.gdb.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            self.gdb.kill()
+            self.gdb.wait()
 
     DELAI = 60  # secondes sans réponse avant d'abandonner : sans borne, une page gelée figeait la sonde (un rejeu 2 h muet)
 
@@ -564,6 +647,7 @@ class Blink:
         self.ws.close()
         self.processus.terminate()
         self.processus.wait()
+        self.fermer_gdb()
 
 
 if __name__ == "__main__":
