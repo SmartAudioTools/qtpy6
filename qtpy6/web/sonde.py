@@ -485,7 +485,12 @@ class Blink:
                    QTWEBENGINE_REMOTE_DEBUGGING=f"127.0.0.1:{port}",
                    # un SIGSEGV de l'hôte écrit la pile Python de tous ses fils dans `erreurs` : les cores partent à
                    # systemd-coredump, illisible de ce compte ([L-108], 09/12/2026)
-                   PYTHONFAULTHANDLER="1")
+                   PYTHONFAULTHANDLER="1",
+                   # aucun pilote Vulkan : le fil GPU énumérait les ICD (vkEnumerateInstanceExtensionProperties), chargeait
+                   # puis déchargeait libGLX_nvidia, l'ICD NVIDIA, pendant qu'un autre fil lançait le processus de rendu par
+                   # fork() ; le gestionnaire pthread_atfork de cette bibliothèque en plein dlclose tombait (SIGSEGV dans
+                   # libnvidia-glcore, pile sous gdb, [L-108], 10/12/2026). Le rendu passe par GL logiciel, pas par Vulkan.
+                   VK_LOADER_DRIVERS_DISABLE="*")
         import tempfile  # noqa: PLC0415
 
         # stderr dans un fichier (un tube plein bloquerait Chromium, bavard) : sa fin dit pourquoi l'hôte est mort,
