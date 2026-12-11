@@ -1658,9 +1658,10 @@ SIMULATION = """
                 _entree(_taches.pop(0))
             time.sleep(0.001)
 
-    def tourner(ms=100):  # la page qui vit, hors de toute entrée promettante
+    def tourner(ms=100, jusqua=None):  # la page qui vit, hors de toute entrée promettante ; avec jusqua, ms n'est
+        # qu'un plafond : on attend l'effet, pas une durée d'horloge, qu'une machine chargée dépasse
         fin = time.monotonic() + ms / 1000
-        _vivre(lambda: time.monotonic() >= fin)
+        _vivre(lambda: time.monotonic() >= fin or (jusqua is not None and jusqua()))
 
     def principal(f):  # le script principal, lancé par runPythonAsync : la page vit jusqu'à ce qu'il rende
         retour = []
@@ -1826,10 +1827,12 @@ def test_evenement_poste_est_un_slot():
             def customEvent(self, e):
                 b = QMessageBox(QMessageBox.Icon.Question, "Q", "?", QMessageBox.StandardButton.Yes)
                 QTimer.singleShot(30, lambda: b.done(7))
-                print("rendu", b.exec())
+                rendus.append(b.exec())
+                print("rendu", rendus[-1])
+        rendus = []
         r = R()
         QCoreApplication.postEvent(r, E())
-        tourner(300)
+        tourner(10000, jusqua=lambda: rendus)
     """)
     assert sortie.strip() == "rendu 7"
 

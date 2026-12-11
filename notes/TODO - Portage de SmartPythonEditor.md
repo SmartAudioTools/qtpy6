@@ -554,8 +554,10 @@ Du plus bloquant au moins bloquant. « Niveau » : mesuré / lu dans les sources
     qtpy6 avec la preuve … porteur à désigner par moi au matin ; ne les traite pas » ; niveau : observé une fois). Sur la
     tête 2301d93, lancé seul (`tests/test_web.py::test_evenement_poste_est_un_slot`), rouge une fois sous une charge
     machine élevée, vert aux relances ; cause non cherchée (délai d'attente du test sous charge, ou ordre de la file des
-    événements postés). Reste : reproduire en boucle sous charge, trouver la cause, corriger le test ou qtpy6.web.
-    Porteur à désigner par le Superviseur.
+    événements postés). **FAIT (W1526, 11/12/2026, mesuré)** : reproduit 1 fois sur 6 à une charge de 56, sortie vide
+    (`assert '' == 'rendu 7'`) ; cause : `tourner(300)` attendait 300 ms d'horloge, la boîte n'était pas encore
+    refermée. `tourner(ms, jusqua=…)` de la simulation attend l'effet, `ms` n'est plus qu'un plafond (10 s ici) ;
+    20 sur 20 verts à la même charge, `test_web.py` entier 103 verts. Rien à corriger dans qtpy6.web.
 
 ## Décisions à prendre par l'utilisateur
 
