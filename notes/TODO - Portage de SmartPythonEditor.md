@@ -438,6 +438,11 @@ Du plus bloquant au moins bloquant. « Niveau » : mesuré / lu dans les sources
       `os.environ`, décision du professeur 17:41 : 18 variables) et `net_if_addrs()` = `lo` 127.0.0.1 (le vide faisait
       avertir jupyter_client sur la sortie d'erreur du noyau, affiché comme erreur du noyau). Noyau prêt vers 30 s,
       `print('W560', 6 * 7)` rend `W560 42`. Aussi : `ProcessusWeb.finished(int, ExitStatus)`.
+    - **W569, 12/11 19:15, reste ouvert** (le professeur : « j'ai vu une petit zone en bas à droite grise avec une roue
+      qui tournait disant qu'elle cherchait les variable d'environemnet ») : vérification par le professeur (sonde
+      `--visible` sur spe.py) suspendue par la pause CPU du 12/11, jamais reprise ; sonde instrumentée
+      `essais/spyder/env18_spe.py` et note `notes/2026-11-12 - Bandeau environnement, suite de l'item 18 (W569).md`
+      commitées par W1528 le 11/12 (repris de « TODO - Workers en cours, fermeture et reprise.md »).
 19. **Rapporteur d'erreur de Spyder à l'ouverture de spe.py** (W559, 12/11 18:59, note « Essais sans branche web, suite
     (W559) ») : `mainwindow.py:1526 start_open_files_server` → `AttributeError: module 'socket' has no attribute
     'SO_REUSEADDR'`. Mesuré (W566, chaînes de `pyodide.asm.wasm`) : `SO_REUSEADDR` et `SO_REUSEPORT` absents du
@@ -537,6 +542,14 @@ Du plus bloquant au moins bloquant. « Niveau » : mesuré / lu dans les sources
     - Pourquoi pas comme en 1992 (question du professeur) : l'horloge est déjà propagée (le Worker connaît la grille
       des balayages) ; ce qui manque, c'est l'échéance : 4 ordonnanceurs en chaîne (Worker, fil de la page partagé avec
       Qt et Python, Firefox, KWin), aucun ne garantit d'arriver avant le balayage.
+    - **Publier le fork Pyxel ou le garder local : décision du professeur ouverte** (repris le 11/12/2026 par W1528 de
+      « TODO - Workers en cours, fermeture et reprise.md », demande du professeur du 13/11 00:24 : « stocker les
+      références/chemins de tout le travail de tes workers en cours dans un TODO, pour qu'on puisse les fermer et les
+      relancer plus tard » ; SmartTeacher [CAD-6] sorti le 11/12, le professeur, 13:47 : « cette tache est plus liée à
+      SmartPythonEditor et qtpy6 »). `/DATA/Python/FORKS/pyxel`, branche `qtpy6-vsync` (c398acf `pyxel.step`/`pyxel.vsync`,
+      61c7cad stubs, W574 17/11), aucun dépôt distant ; greffon spyder_pyxel 2601e46 (tube `<shm>.vsync.fifo`) non poussé.
+      Aucun code commité de qtpy6 n'appelle `pyxel.vsync`. Avis de W1528 : garder local tant que cet
+      item n'est pas tranché.
 
 25. **Script suspendu par `QtCore.QEventLoop().exec()` : après un vrai clic, aucune touche n'arrive à Qt** (07/12/2026,
     W1322, SmartTeacher [L-99] ; niveau : mesuré). Sonde `--pilote` de `essais/pile_fenetres/page.py` sous Firefox : le
