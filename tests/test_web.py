@@ -2060,6 +2060,64 @@ def test_exec_de_l_application_et_lancer(tmp_path):
     assert sortie.splitlines() == ["pret", "aboutToQuit", "code 3", f"[{str(script)!r}, '-v']"]
 
 
+_SCRIPTS_SANS_APP_EXEC = {
+    # QEventLoop().exec() pour boucle principale (essais/fsmodel), fenêtre montrée dans la boucle : la page est
+    # prévenue à ce moment, pas avant (TODO Portage, item 25)
+    "fenetre_montree_dans_la_boucle": ("""
+        boucle = QEventLoop()
+        QTimer.singleShot(50, lambda: (print("montrer"), fenetre.show()))
+        QTimer.singleShot(100, lambda: (print("quit"), boucle.quit()))
+        boucle.exec()
+        print("après")
+    """, ["montrer", "pret", "quit", "après", "code 0"]),
+    # fenêtre montrée avant d'entrer dans la boucle : prévenue à l'entrée
+    "fenetre_montree_avant_la_boucle": ("""
+        fenetre.show()
+        boucle = QEventLoop()
+        QTimer.singleShot(50, lambda: (print("quit"), boucle.quit()))
+        print("entrer")
+        boucle.exec()
+    """, ["entrer", "pret", "quit", "code 0"]),
+    # attente sans fenêtre avant app.exec(), puis une boucle imbriquée avec fenêtre dans un slot : prévenue une fois,
+    # à app.exec(), ni pendant l'attente ni rejouée par la boucle imbriquée
+    "attente_avant_et_boucle_imbriquee_apres": ("""
+        attente = QEventLoop()
+        QTimer.singleShot(50, attente.quit)
+        attente.exec()
+        print("attente finie")
+        def imbriquee():
+            boucle = QEventLoop()
+            autre = QLabel("autre")
+            QTimer.singleShot(0, autre.show)
+            QTimer.singleShot(50, boucle.quit)
+            boucle.exec()
+            print("imbriquée finie")
+            app.exit(0)
+        fenetre.show()
+        QTimer.singleShot(0, imbriquee)
+        print("exec")
+        app.exec()
+    """, ["attente finie", "exec", "pret", "imbriquée finie", "code 0"]),
+}
+
+
+@greenlet_seul
+@pytest.mark.parametrize("cas", list(_SCRIPTS_SANS_APP_EXEC))
+def test_lancer_previent_la_page_une_fois_a_la_premiere_fenetre(tmp_path, cas):
+    """``pret`` de ``lancer`` (le gabarit lève alors son voile sur Qt) : à app.exec(), ou à la première fenêtre montrée
+    pendant une attente du script ; une seule fois, jamais pendant une attente sans fenêtre."""
+    corps, attendu = _SCRIPTS_SANS_APP_EXEC[cas]
+    script = tmp_path / "app.py"
+    script.write_text("from qtpy6.QtCore import QEventLoop, QTimer\nfrom qtpy6.QtWidgets import QApplication, QLabel\n"
+                      "app = QApplication.instance() or QApplication([])\nfenetre = QLabel('principale')\n"
+                      + textwrap.dedent(corps))
+    sortie = simule(f"""
+        from qtpy6.web import lancer
+        print("code", principal(lambda: lancer({str(script)!r}, pret=lambda: print("pret"))))
+    """)
+    assert sortie.splitlines() == attendu
+
+
 def test_point_d_entree(tmp_path):
     from qtpy6.web.lanceur import point_d_entree
 

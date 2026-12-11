@@ -158,6 +158,7 @@ _actif = False
 _suspendus = 0
 _reportes = 0  # tâches de ``_plus_tard`` pas encore finies
 _garde = None  # pose (True) ou retire (False) la garde des destructions différées : ``doubler_qtcore``
+_guetter_fenetre = None  # pose (True, rend True si posé) ou retire (False) le guet de la première fenêtre : ``doubler_qtcore``
 _pompe_tourne = False  # la pompe est dans processEvents (et Qt y a peut-être suspendu un QDrag.exec)
 # La page part (de ``pagehide`` à ``pageshow``, posé par ``qtpy6.web._etat_de_la_page``) : aucune tâche n'est plus promise,
 # un slot reporté ne passerait jamais (``_relayer`` l'appelle donc sur place, comme une connexion directe en natif).
@@ -185,9 +186,12 @@ def _suspendre(brancher):
     avant, _actif = _actif, False
     _pyodide_signaler(False)
     _suspendus += 1
+    guette = _au_demarrage and _guetter_fenetre is not None and _guetter_fenetre(True)
     try:
         return _pyodide_suspendre(brancher)
     finally:
+        if guette:
+            _guetter_fenetre(False)
         _suspendus -= 1
         _actif = avant or _suspendus > 0  # repris : promettant, et le seul à pouvoir le dire tant qu'un autre attend
         _pyodide_signaler(_actif)
@@ -458,6 +462,41 @@ def doubler_qtcore(ns):
     global _garde
     _garde = garder
 
+    # La page attend l'entrée dans exec() pour montrer Qt (``pret`` de ``lancer``). Un script peut attendre autrement
+    # avant (``QEventLoop().exec()`` comme boucle principale, essais/fsmodel ; un dialogue de démarrage) : sa première
+    # fenêtre, montrée pendant qu'il attend, prévient alors la page. Sans cela le gabarit la gardait sous le voile
+    # « Chargement… », en visibility:hidden, où l'élément de Qt ne prend pas le focus du navigateur : un vrai clic
+    # donnait le focus Qt au QLineEdit mais aucune touche (TODO Portage, item 25). Une attente sans fenêtre ne prévient
+    # rien. Un seul guet, comme la Garde : posé le temps d'une attente, tant que la page n'est pas prévenue.
+    guet = []  # [Guet] une fois créé ; [Guet, app] tant qu'il est posé
+
+    class Guet(QObject):
+        def eventFilter(self, objet, evenement):
+            if evenement.type() == QEvent.Type.Show and (objet.isWindowType()
+                                                          or (objet.isWidgetType() and objet.isWindow())):
+                _demarrer()
+            return False
+
+    def guetter(actif):
+        app = QCoreApplication.instance()
+        if not actif:
+            if len(guet) == 2:
+                guet.pop().removeEventFilter(guet[0])
+            return False
+        if app is None or len(guet) == 2:
+            return False
+        if any(f.isVisible() for f in getattr(app, "topLevelWindows", list)()):
+            _demarrer()  # montrée avant l'attente
+            return False
+        if not guet:
+            guet.append(Guet())
+        app.installEventFilter(guet[0])
+        guet.append(app)
+        return True
+
+    global _guetter_fenetre
+    _guetter_fenetre = guetter
+
     def sender_(self):
         s = sender(self)
         return s if s is not None or not _expediteur else _expediteur[-1]
@@ -546,6 +585,12 @@ _fin_application = []
 _au_demarrage = []  # appelés quand l'application entre dans exec() : ``lancer`` y prévient la page
 
 
+def _demarrer():
+    """Prévient la page, une fois : entrée dans exec(), ou première fenêtre montrée pendant une attente."""
+    while _au_demarrage:
+        _au_demarrage.pop()()
+
+
 def _quitter(code):
     while _fin_application:
         _fin_application.pop()(code)
@@ -564,9 +609,8 @@ def doubler_exec_application(classe):
                 if app.quitOnLastWindowClosed():
                     _quitter(0)
             app.lastWindowClosed.connect(derniere)
-        while _au_demarrage:
-            _au_demarrage.pop()()
-        code = _suspendre(_fin_application.append)
+        _demarrer()
+        code =_suspendre(_fin_application.append)
         app.aboutToQuit.emit()
         return code
 
