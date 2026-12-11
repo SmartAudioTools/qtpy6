@@ -210,6 +210,17 @@ def test_onglet_ferme_dans_la_tache_de_l_ecriture():
     assert r["relu"] == "écrit puis onglet fermé" and r["mtime_relu"] == r["mtime"] and r["n"] == 201, r
 
 
+def test_une_ecriture_pendant_la_destruction_de_la_page_revient_par_le_journal():
+    """Reste de l'étape 3 ([CAD-7], W1357 puis W1503) : Chromium peut détruire la page avant que la transaction de la
+    copie immédiate arrive à la base, même commise. La dernière écriture de chaque fichier est aussi notée, dans la même
+    tâche, dans localStorage (synchrone), rejouée au montage suivant, puis retirée quand sa copie est validée."""
+    r = idbfs("journal")
+    assert r["relu"] == "écrit pendant la destruction" and r["bin"] == list(range(256)), r
+    assert r["ancien"] == "copié" and r["journal_avant"], r
+    assert r["efface"] is None and r["tmp"] is None and r["h"] == "renommé", r  # rien d'effacé ne ressuscite
+    assert r["base"] == "écrit pendant la destruction" and r["journal_apres"] == [], r
+
+
 def test_un_renommage_est_copie_tout_de_suite_sans_erreur():
     """Reste de l'étape 3 ([CAD-7], W1357 puis W1503) : IDBFS appelle queuePersist depuis node_ops.rename, AVANT que
     FS.rename ait remis le nœud dans sa table des noms ; la copie immédiate y relisait le nouveau nom et levait ENOENT

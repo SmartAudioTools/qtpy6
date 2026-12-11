@@ -109,8 +109,21 @@ Object.assign(globalThis, {
     writeFileSync(cliche, serialize(Object.fromEntries(Object.entries(bases).map(([n, b]) => [n, b.donnees]))));
     process.exit(0);
   } });
+const ls = new Map();  // localStorage : synchrone, survit à la page (cliché « __ls__ »)
+const localStorage = { getItem: (k) => ls.has(k) ? ls.get(k) : null, setItem: (k, v) => { ls.set(k, String(v)); },
+  removeItem: (k) => { ls.delete(k); }, key: (i) => [...ls.keys()][i] ?? null, get length() { return ls.size; } };
+// node 26 a son propre localStorage, en accesseur : une simple affectation ne le remplace pas
+Object.defineProperty(globalThis, "localStorage", { value: localStorage, writable: true, configurable: true });
 Object.assign(globalThis, { location: { pathname: "/page.html", search: "" }, window: globalThis,
-  localStorage: { getItem: () => null, setItem() {} } });
+  detruire: () => {  // Chromium détruit la page : aucune transaction non finie n'arrive, localStorage reste
+    writeFileSync(cliche, serialize({ ...Object.fromEntries(Object.entries(bases).map(([n, b]) => [n, b.donnees])), __ls__: ls }));
+    process.exit(0);
+  } });
+const recharger = (fichier) => {  // page neuve : la base et localStorage du cliché
+  for (const [n, donnees] of Object.entries(deserialize(readFileSync(fichier))))
+    if (n === "__ls__") for (const [k, v] of donnees) ls.set(k, v);
+    else bases[n] = { donnees, file: [], photos: [] };
+};
 
 const { loadPyodide } = await import(new URL("pyodide.mjs", dossier).href);
 const QTPY6 = {
@@ -244,6 +257,52 @@ os.replace(f"{A}/f.tmp", f"{A}/f.txt")
   const photo = new Map(bases["/home/pyodide/persist/A"].donnees);
   res.final = lire(photo, "/home/pyodide/persist/A/f.txt");
   res.temporaire = photo.has("/home/pyodide/persist/A/f.tmp");
+} else if (cas === "journal") {
+  // l'application enregistre au moment où Chromium détruit la page : la transaction (même commise) n'arrive pas ; le
+  // journal synchrone de localStorage, rejoué au montage suivant, rend le fichier, puis la copie le retire
+  const fichier = `${process.env.TMPDIR ?? "/tmp"}/harnais-${process.pid}.v8`;
+  spawnSync(process.execPath, [process.argv[1], dossier, source, "journal-page", fichier], { encoding: "utf8" });
+  recharger(fichier);
+  res.journal_avant = [...ls.keys()].filter((k) => k.startsWith("qtpy6.journal:"));
+  const py2 = await pyodide();
+  Object.assign(res, JSON.parse(await executer(py2, `
+import json, os
+from qtpy6.web import stockage
+A = "/home/pyodide/persist/A"
+stockage.monter(A)
+lu = lambda n: open(f"{A}/{n}", "rb").read().decode() if os.path.exists(f"{A}/{n}") else None
+return json.dumps({"relu": lu("f.txt"), "bin": list(open(f"{A}/d/b.bin", "rb").read()) if os.path.exists(f"{A}/d/b.bin") else None,
+                   "ancien": lu("ancien.txt"), "efface": lu("efface.txt"), "tmp": lu("h.tmp"), "h": lu("h.txt")})
+`)));
+  await new Promise((ok) => setTimeout(ok, 300));  // la copie qui suit le rejeu
+  const photo = new Map(bases["/home/pyodide/persist/A"].donnees);
+  res.base = lire(photo, "/home/pyodide/persist/A/f.txt");
+  res.journal_apres = [...ls.keys()].filter((k) => k.startsWith("qtpy6.journal:"));
+} else if (cas === "journal-page") {
+  const py = await pyodide();
+  await executer(py, `
+import js, os
+from qtpy6.web import stockage
+A = "/home/pyodide/persist/A"
+stockage.monter(A)
+with open(f"{A}/ancien.txt", "w") as f:
+    f.write("copié")
+stockage.synchroniser(attendre=True)
+with open(f"{A}/ancien.txt", "w") as f:
+    f.write("copié")
+os.makedirs(f"{A}/d", exist_ok=True)
+with open(f"{A}/d/b.bin", "wb") as f:
+    f.write(bytes(range(256)))
+with open(f"{A}/efface.txt", "w") as f:
+    f.write("effacé ensuite")
+os.remove(f"{A}/efface.txt")
+with open(f"{A}/h.tmp", "w") as f:
+    f.write("renommé")
+os.replace(f"{A}/h.tmp", f"{A}/h.txt")
+with open(f"{A}/f.txt", "w") as f:
+    f.write("écrit pendant la destruction")
+js.detruire()
+`);
 } else if (cas === "fermeture") {
   // l'application écrit un fichier (200 autres déjà copiés) ; la page part dans la même tâche, après la fermeture du
   // fichier : un processus enfant (la page) meurt à pagehide, rien de ce qu'il lancerait ensuite n'a lieu. Une page
@@ -251,8 +310,7 @@ os.replace(f"{A}/f.tmp", f"{A}/f.txt")
   const fichier = `${process.env.TMPDIR ?? "/tmp"}/harnais-${process.pid}.v8`;
   const enfant = spawnSync(process.execPath, [process.argv[1], dossier, source, "fermeture-page", fichier], { encoding: "utf8" });
   const r1 = JSON.parse(enfant.stdout.trim().split("\n").at(-1));
-  for (const [n, donnees] of Object.entries(deserialize(readFileSync(fichier))))
-    bases[n] = { donnees, file: [], photos: [] };
+  recharger(fichier);
   const py2 = await pyodide();
   Object.assign(res, r1, JSON.parse(await executer(py2, `
 import json, os

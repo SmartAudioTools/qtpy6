@@ -274,6 +274,79 @@ _IDBFS_JS = r"""
     if (n > 0 && vol === 1) addEventListener("beforeunload", retenir);
     if (vol === 0) removeEventListener("beforeunload", retenir);
   };
+  // Journal de la dernière écriture de chaque fichier, dans localStorage : synchrone, il survit à une page que Chromium
+  // détruit avant que la transaction arrive à la base, même commise. Noté dans la tâche de la copie, retiré quand elle est
+  // validée, rejoué au montage suivant si le fichier restauré est plus ancien. Plafonné sous les ~5 M caractères de
+  // l'origine, partagés avec stockage.lire/ecrire : au-delà, un fichier n'est pas noté (la copie reste son seul chemin).
+  const JOURNAL = "qtpy6.journal:", PLAFOND = 1 << 20;
+  let tenu = null;  // caractères du journal dans localStorage, comptés une fois
+  const notes = new Set();  // chemins notés par cette page et pas encore retirés
+  const journalTenu = () => {
+    if (tenu === null) {
+      tenu = 0;
+      for (let i = 0; i < localStorage.length; i++) {
+        const c = localStorage.key(i);
+        if (c.startsWith(JOURNAL)) tenu += c.length + localStorage.getItem(c).length;
+      }
+    }
+    return tenu;
+  };
+  const oublier = (k, t) => {  // la copie de la version t (ou l'effacement : t null) est dans la base
+    const c = JOURNAL + k;
+    try {
+      const v = localStorage.getItem(c);
+      if (v === null || (t !== null && +v.slice(0, v.indexOf("|")) > t)) return;
+      localStorage.removeItem(c);
+      notes.delete(k);
+      if (tenu !== null) tenu -= c.length + v.length;
+    } catch (e) {}
+  };
+  // Dans la tâche de la copie : un fichier noté qui n'existe plus (effacé, renommé) perd sa note tout de suite, qu'il
+  // soit dans la base ou non ; à la validation, une note plus récente (réécrit depuis) ne serait plus distinguable.
+  const purger = (mount, local) => {
+    for (const k of [...notes]) if (k.startsWith(mount.mountpoint + "/") && !local.entries[k]) oublier(k, null);
+  };
+  const noter = (k, entree) => {
+    if (!entree.contents) return;  // un dossier : recréé au rejeu
+    const c = JOURNAL + k;
+    try {
+      const x = entree.contents, o = new Uint8Array(x.buffer, x.byteOffset, x.byteLength);  // MEMFS peut rendre un Int8Array
+      const ancien = localStorage.getItem(c), avant = ancien === null ? 0 : c.length + ancien.length;
+      // taille connue avant l'encodage : un gros fichier n'est pas encodé pour rien ; l'ancienne version ne revient pas
+      if (journalTenu() - avant + c.length + 40 + Math.ceil(o.length / 3) * 4 > PLAFOND) return oublier(k, null);
+      let s = "";
+      for (let i = 0; i < o.length; i += 0x8000) s += String.fromCharCode.apply(null, o.subarray(i, i + 0x8000));
+      const v = entree.timestamp.getTime() + "|" + entree.mode + "|" + btoa(s);
+      localStorage.setItem(c, v);
+      notes.add(k);
+      tenu += c.length + v.length - avant;
+    } catch (e) { oublier(k, null); }  // stockage interdit ou plein
+  };
+  const rejouer = (mount) => {  // après la restauration : les versions notées plus récentes que le fichier restauré
+    const cles = [];
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const c = localStorage.key(i);
+        if (c.startsWith(JOURNAL + mount.mountpoint + "/")) cles.push(c);
+      }
+    } catch (e) { return; }
+    for (const c of cles) {
+      const v = localStorage.getItem(c), k = c.slice(JOURNAL.length);
+      const i = v.indexOf("|"), j = v.indexOf("|", i + 1), t = +v.slice(0, i);
+      let actuel = -1;
+      try { actuel = new Date(FS.stat(k).mtime).getTime(); } catch (e) {}
+      if (actuel >= t) { oublier(k, t); continue; }  // la base avait cette version ou une plus récente
+      try {
+        FS.mkdirTree(k.slice(0, k.lastIndexOf("/")));
+        const s = atob(v.slice(j + 1)), o = new Uint8Array(s.length);
+        for (let n = 0; n < s.length; n++) o[n] = s.charCodeAt(n);
+        FS.writeFile(k, o);
+        FS.chmod(k, +v.slice(i + 1, j));
+        FS.utime(k, t, t);
+        notes.add(k);
+      } catch (e) { console.warn("qtpy6.web.stockage : journal non rejoué", k, e); }
+    }
+  };
   const enfiler = (mount, travail) => {
     const file = (mount.qtpy6File ??= []);
     const suivant = () => { if (file.length) file[0](() => { file.shift(); suivant(); }); };
@@ -286,6 +359,7 @@ _IDBFS_JS = r"""
     try {
       let local = null;
       I.getLocalSet(mount, (e, l) => { if (e) throw e; local = l; });  // synchrone, comme loadLocalEntry
+      purger(mount, local);
       const avant = mount.qtpy6Instant ?? 0;
       mount.qtpy6Instant = Date.now();
       const mises = [], effaces = Object.keys(remote.entries).filter((k) => !local.entries[k]);
@@ -300,8 +374,8 @@ _IDBFS_JS = r"""
       const store = tx.objectStore(I.DB_STORE_NAME);
       tx.onerror = (e) => e.preventDefault();  // l'annulation suit, onabort la dit
       tx.onabort = () => { enVol(-1); fini(tx.error || new Error("copie IndexedDB annulée")); };
-      tx.oncomplete = () => { enVol(-1); mount.qtpy6Cles = cles; fini(null); };
-      for (const [k, entree] of mises) store.put(entree, k);  // clonées ici même : l'état de cet instant
+      tx.oncomplete = () => { enVol(-1); mount.qtpy6Cles = cles; valider(mises); fini(null); };
+      for (const [k, entree] of mises) { noter(k, entree); store.put(entree, k); }  // clonées ici même : l'état de cet instant
       for (const k of effaces) store.delete(k);
       enVol(+1);  // après les put : un put qui lève (catch ci-dessous) ne laisse pas beforeunload armé
     } catch (e) {
@@ -309,9 +383,11 @@ _IDBFS_JS = r"""
       return fini(e);
     }
   });
+  const valider = (mises) => { for (const [k, entree] of mises) oublier(k, entree.timestamp.getTime()); };
   const copierSeul = (mount, populate, cb) => copier(mount, cb);
   const restaurer = (mount, populate, cb) => restaurerTout(mount, true, (err) => {
     mount.qtpy6Instant = Date.now();
+    if (!err) rejouer(mount);  // ses écritures passent par la copie complète qui suit (qtpy6Cles encore vide)
     if (!err) I.getLocalSet(mount, (e, l) => { if (!e) mount.qtpy6Cles = new Set(Object.keys(l.entries)); });
     cb(err);
   });
@@ -325,6 +401,7 @@ _IDBFS_JS = r"""
     if (!db || !cles) return false;
     let local = null;
     I.getLocalSet(mount, (e, l) => { if (e) throw e; local = l; });
+    purger(mount, local);
     const avant = mount.qtpy6Instant ?? 0, mises = [];
     for (const [k, e] of Object.entries(local.entries))
       if (!cles.has(k) || e.timestamp.getTime() >= avant)
@@ -345,11 +422,12 @@ _IDBFS_JS = r"""
     tx.oncomplete = () => {
       enVol(-1);
       // signal observable (tests, sondes) : chemin -> nombre de copies immédiates validées qui l'ont écrit
+      valider(mises);
       const s = (globalThis.qtpy6Stockage ??= { commises: {} });
       for (const [k] of mises) s.commises[k] = (s.commises[k] ?? 0) + 1;
     };
     try {
-      for (const [k, entree] of mises) store.put(entree, k);
+      for (const [k, entree] of mises) { noter(k, entree); store.put(entree, k); }
       for (const k of effaces) store.delete(k);
     } catch (e) { tx.abort(); throw e; }  // onabort : beforeunload retiré, copie complète
     if (tx.commit) tx.commit();
