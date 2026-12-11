@@ -635,6 +635,22 @@ print(resource.getrlimit(resource.RLIMIT_NOFILE)[0] > 0, hasattr(resource, "getr
     assert sortie.splitlines() == ["True inf", f"{1 << 30} ({1 << 30}, {1 << 30})", "pas de hausse", "True True"]
 
 
+def test_preambule_resource_nomme_rlimit_cpu_et_le_refuse():
+    """Une limite que le Worker ne tient pas (RLIMIT_CPU, que verifier.py de SmartTeacher pose à son enfant) se nomme
+    comme au bureau et ``setrlimit`` lève ValueError ; AttributeError notait 0 toute question de code (W1466)."""
+    sortie = _sous_processus(ENTETE_WORKER + """
+sys.modules["resource"] = None  # comme Pyodide, qui n'en a pas
+pre.installer(WEB)
+import resource
+print(resource.RLIMIT_CPU, resource.RLIMIT_AS)
+try:
+    resource.setrlimit(resource.RLIMIT_CPU, (10, 11))
+except ValueError:
+    print("refusée")
+""")
+    assert sortie.splitlines() == ["0 9", "refusée"]
+
+
 def test_processus_termine_libere_son_recepteur_et_son_worker(faux_js, monkeypatch):
     """[L-79] (W1487) : chaque programme lancé (une correction de SmartTeacher) créait un PyProxy de son récepteur jamais
     détruit, et laissait son Worker dans ``memoire_partagee._WORKERS`` : le tas de la page gardait chaque processus fini.

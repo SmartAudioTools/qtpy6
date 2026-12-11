@@ -183,7 +183,12 @@ def _garde_vie(boucle: asyncio.AbstractEventLoop) -> None:
     boucle.run_forever, boucle.stop = run_forever, stop
 
 
-RLIMIT_AS, RLIMIT_NOFILE, RLIM_INFINITY = 9, 7, -1  # les numéros de Linux
+# Les numéros de Linux, tous nommés comme au bureau : un programme qui pose une limite que le Worker ne sait pas tenir
+# (RLIMIT_CPU…) reçoit ValueError de ``setrlimit``, pas AttributeError en la nommant (verifier.py de SmartTeacher, W1466).
+_RLIMITS = {"RLIMIT_CPU": 0, "RLIMIT_FSIZE": 1, "RLIMIT_DATA": 2, "RLIMIT_STACK": 3, "RLIMIT_CORE": 4, "RLIMIT_RSS": 5,
+            "RLIMIT_NPROC": 6, "RLIMIT_NOFILE": 7, "RLIMIT_MEMLOCK": 8, "RLIMIT_AS": 9, "RLIMIT_LOCKS": 10,
+            "RLIMIT_SIGPENDING": 11, "RLIMIT_MSGQUEUE": 12, "RLIMIT_NICE": 13, "RLIMIT_RTPRIO": 14, "RLIMIT_RTTIME": 15}
+RLIMIT_AS, RLIMIT_NOFILE, RLIM_INFINITY = _RLIMITS["RLIMIT_AS"], _RLIMITS["RLIMIT_NOFILE"], -1
 
 
 def _doubler_resource() -> None:
@@ -229,7 +234,8 @@ def _doubler_resource() -> None:
     if reel is not None:
         module.__dict__.update({k: v for k, v in vars(reel).items() if not k.startswith("__")})
     module.error = OSError
-    module.RLIMIT_AS, module.RLIMIT_NOFILE, module.RLIM_INFINITY = RLIMIT_AS, RLIMIT_NOFILE, RLIM_INFINITY
+    module.__dict__.update(_RLIMITS)
+    module.RLIM_INFINITY = RLIM_INFINITY
     module.getrlimit, module.setrlimit = getrlimit, setrlimit
     sys.modules["resource"] = module
 
