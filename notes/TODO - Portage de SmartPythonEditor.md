@@ -564,6 +564,7 @@ Du plus bloquant au moins bloquant. « Niveau » : mesuré / lu dans les sources
     (son commentaire, non vérifié pour `spe.py`). Reste : vérifier Spyder, trouver pourquoi Qt-WASM ne donne pas le focus
     du navigateur à son élément dans ce mode, corriger dans qtpy6.web.
     Porteur à désigner par le Superviseur (08/12/2026, W1284 sur sa demande : « porteur à désigner par moi au matin »).
+    **FAIT (W1532, 11/12/2026, mesuré)** : cause, la page n'était prévenue (`pret`, `bloquant._au_demarrage`) qu'à `app.exec()` ; sous `QEventLoop().exec()`, le gabarit gardait `#qt` en `visibility:hidden`, que le navigateur ne laisse pas prendre le focus. Correctif ddf3a57 : `_suspendre` guette la première fenêtre montrée (filtre d'événements `Show`) et prévient la page une seule fois (`_demarrer`). Sonde Firefox `--pilote` sur `page.py` en `QEventLoop` (`SmartTeacher_essais/equipe/w1532/sonde25/`) : avant, `#qt hidden`, focus `BODY`, touches perdues (ECHEC) ; après, `#qt visible`, focus sur l'`INPUT` de Qt, « abc » et « xyz » reçus (OK). Tests : 3 cas (fenêtre montrée dans la boucle, avant la boucle, attente puis boucle imbriquée : prévenue une fois), 2 rouges avant ; `test_web.py` 106 verts. Spyder (`editeur.py`) finit par `app.exec()` : non touché ; `essais/fsmodel/page.py` couvert.
 
 26. **`test_evenement_poste_est_un_slot` instable** (08/12/2026, W1284, Superviseur : « écris chacun en item du TODO de
     qtpy6 avec la preuve … porteur à désigner par moi au matin ; ne les traite pas » ; niveau : observé une fois). Sur la
