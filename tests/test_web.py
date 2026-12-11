@@ -2855,6 +2855,47 @@ def test_rejet_d_une_promesse_par_une_valeur_qui_n_est_pas_une_erreur():
     assert fut.exception() is erreur
 
 
+def test_fonction_js_appelee_sans_attendre_son_retour_ne_laisse_pas_de_coroutine(monkeypatch):
+    """SmartTeacher (W1487, journal du 10/12/2026) : ``pont_qt.signaler`` appelle le service « etat » de la page sans
+    attendre sa promesse ; ``_en_python`` la rendait dans une coroutine jamais lancée, d'où « coroutine … attendu was
+    never awaited » au journal de l'élève à chaque ouverture. Comme la promesse, qui court déjà, le retour se planifie
+    tout de suite ; l'attendre rend toujours la valeur convertie."""
+    import asyncio
+    import gc
+    import sys
+    import types
+    import warnings
+
+    from qtpy6 import web
+
+    class JsProxy:
+        typeof = "function"
+
+        def __init__(self, retour):
+            self.retour = retour
+
+        def __call__(self, *args):
+            return self.retour()
+
+    monkeypatch.setitem(sys.modules, "pyodide", types.ModuleType("pyodide"))
+    monkeypatch.setitem(sys.modules, "pyodide.ffi", types.SimpleNamespace(JsProxy=JsProxy, jsnull=object()))
+
+    async def scenario():
+        promesse = asyncio.get_running_loop().create_future()
+        promesse.set_result(41)
+        service = web._en_python(JsProxy(lambda: promesse))
+        service("lancé sans attendre")
+        await asyncio.sleep(0)
+        gc.collect()
+        return await service("attendu")
+
+    with warnings.catch_warnings(record=True) as vus:
+        warnings.simplefilter("always")
+        assert asyncio.run(scenario()) == 41
+        gc.collect()
+    assert not [w for w in vus if "never awaited" in str(w.message)], [str(w.message) for w in vus]
+
+
 def test_rejet_par_une_non_erreur_ecrit_au_journal_meme_sous_un_except_muet(capsys):
     """[L-80] SmartTeacher (W1179) : depuis W1098, le rejet ne passe plus par « unhandledrejection » ; un ``except`` muet
     de l'application l'effaçait du journal. Il s'écrit au moment du rejet, avec l'``await`` qui l'attendait."""

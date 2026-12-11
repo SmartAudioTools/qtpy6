@@ -48,6 +48,7 @@ tel quel en natif, où tout est inerte, et ``QtCore`` l'importe en cours de char
 
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
 from pathlib import Path
@@ -914,7 +915,9 @@ def _en_python(valeur: Any) -> Any:
             if inspect.isawaitable(retour):  # une promesse arrive en PyodideFuture
                 async def attendu() -> Any:
                     return _en_python(await retour)
-                return attendu()
+                # planifiée comme la promesse, qui court déjà : un appel qui n'attend pas son retour (« etat » de
+                # SmartTeacher) ne laisse pas de coroutine jamais lancée (« was never awaited »)
+                return asyncio.ensure_future(attendu())
             return _en_python(retour)
         return appel
     import js  # noqa: PLC0415
