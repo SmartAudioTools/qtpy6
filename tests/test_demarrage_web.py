@@ -30,15 +30,17 @@ def _parcours(bases, noms):
 def test_alias_sur_une_classe_neuve_coute_comme_le_nom_qt():
     """Lire les alias d'une classe neuve ne refait pas, alias par alias, le tri de son MRO : avant W577, 5,1 µs par
     alias contre 0,16 µs par nom camelCase (×32, mesuré) ; 1,4 contre 0,18 après (×8 : l'appel d'un descripteur
-    Python seul coûte 0,19 µs). Borne à ×14 : rouge avant, vert après (minimum sur 15 classes neuves)."""
+    Python seul coûte 0,19 µs). Borne à ×14 : rouge avant, vert après (minimum sur 15 classes neuves). Les deux lectures
+    alternent dans chaque passe : prises en deux séries successives, elles voyaient deux charges de la machine (rapport
+    7,9 à 10,7 sous une charge de 83, un échec sur trois passes du fichier, W1532 11/12/2026) ; entrelacées, 5,1 à 6,6."""
     from qtpy6._binding import _Alias
     qt = QtWidgets.QPlainTextEdit
     alias = [n for n in dir(qt) if isinstance(_attribut(qt, n), _Alias)]
     camel = [_attribut(qt, n).qt.__name__ for n in alias if hasattr(_attribut(qt, n).qt, "__name__")]
     assert len(alias) > 200 and len(camel) > 200
     for bases in ((qt,), (qt, _Melange)):
-        t_alias = min(_parcours(bases, alias) / len(alias) for _ in range(15))
-        t_camel = min(_parcours(bases, camel) / len(camel) for _ in range(15))
+        passes = [(_parcours(bases, alias) / len(alias), _parcours(bases, camel) / len(camel)) for _ in range(15)]
+        t_alias, t_camel = min(a for a, _ in passes), min(c for _, c in passes)
         assert t_alias < 14 * t_camel, (bases, t_alias * 1e6, t_camel * 1e6)
 
 
