@@ -54,14 +54,39 @@ def SUITE_ENV18(main, rapport):  # noqa: N802
     tracer(module_mw.IPythonConsoleWidget, "get_cached_kernel")
     tracer(module_client.ClientWidget, "connect_kernel")
     tracer(module_client.ClientWidget, "show_kernel_error")
+    import subprocess
+
+    from qtpy6.web import sous_processus  # instrumentation (W569) : quels sous-processus pendant get_cached_kernel
+    init_popen = sous_processus.Popen.__init__
+
+    def popen_trace(self, args, *a, **k):
+        note(f"Popen {str(args)[:200]}")
+        init_popen(self, args, *a, **k)
+        note("Popen rendu")
+    sous_processus.Popen.__init__ = popen_trace
+    tracer(subprocess, "run")
+    from spyder.plugins.ipythonconsole.utils import kernel_handler as module_kh
+    from spyder.plugins.ipythonconsole.utils.manager import SpyderKernelManager
+    tracer(SpyderKernelManager, "start_kernel")
+    tracer(SpyderKernelManager, "client")
+    tracer(module_kh.KernelHandler, "__init__")
+    tracer(module_kh.KernelHandler, "new_connection_file")
     from spyder.api.asyncdispatcher import AsyncDispatcher
     environ.get_user_environment_variables().connect(
         AsyncDispatcher.QtSlot(lambda f: note(f"environnement : {len(f.result())} variables")))
     debut = time.monotonic()
+    depart = list(widget.clients)  # la console du démarrage : celle que voit l'utilisateur (W569)
     client = widget.create_new_client()
     note(f"create_new_client rendu : {type(client).__name__}")
 
+    def etat_client(c):
+        page = getattr(c, "info_page", None)
+        quoi = ("env" if page is c.env_loading_page else "noyau" if page is c.kernel_loading_page
+                else "vide" if page is c.blank_page else "autre")
+        return f"page {quoi}, noyau {getattr(getattr(c, 'kernel_handler', None), 'connection_state', None)}"
+
     def veiller():
+        note("veille départ : " + " | ".join(etat_client(c) for c in depart))
         page = getattr(client, "info_page", None)
         quoi = ("env" if page is client.env_loading_page else "noyau" if page is client.kernel_loading_page
                 else "vide" if page is client.blank_page else "autre")
