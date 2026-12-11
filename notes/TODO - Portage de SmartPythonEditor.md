@@ -558,6 +558,8 @@ Du plus bloquant au moins bloquant. « Niveau » : mesuré / lu dans les sources
     (`assert '' == 'rendu 7'`) ; cause : `tourner(300)` attendait 300 ms d'horloge, la boîte n'était pas encore
     refermée. `tourner(ms, jusqua=…)` de la simulation attend l'effet, `ms` n'est plus qu'un plafond (10 s ici) ;
     20 sur 20 verts à la même charge, `test_web.py` entier 103 verts. Rien à corriger dans qtpy6.web.
+    Ce que le plafond attrape à tort : une machine si chargée que la boîte (minuterie de 30 ms) ne se referme pas en 10 s ;
+    l'échec le dit alors (« effet non venu en 10 s », écrit par `tourner`), jamais une sortie vide.
 
 ## Décisions à prendre par l'utilisateur
 
