@@ -52,6 +52,11 @@ FORK = Path("/DATA/Python/FORKS/SmartPythonEditor")
 PYLSP = next(INSTALLE.glob("python_lsp_server-*.dist-info"))  # jalon 8d (W548) : ses points d'entrée « pylsp », sans
 # lesquels pylsp ne charge aucun greffon (pylsp/config/config.py:90) : diagnostic et complétion vides
 JUPYTER_CLIENT = next(Path(__import__("jupyter_client").__file__).parent.parent.glob("jupyter_client-*.dist-info"))
+# Métadonnées de spyder telles que importlib les trouve sur sys.path : l'egg-info du fork s'il existe, sinon le dist-info
+# installé depuis le fork (W1528 : spyder.egg-info, artefact ignoré du fork, a disparu après le 17/11 et la construction
+# échouait en FileNotFoundError PKG-INFO)
+SPYDER_META = Path(__import__("importlib.metadata").metadata.distribution("spyder")._path)
+SPYDER_PKG_INFO = SPYDER_META / ("PKG-INFO" if SPYDER_META.name.endswith(".egg-info") else "METADATA")
 EXCLURE = ["spyder/plugins/help/utils/js/", "qtpy6/web/js/pdfjs/",
            "spyder/locale/spyder.pot", "spyder/locale/fr/LC_MESSAGES/spyder.po",  # jalon 7 : config/base.py liste le
            *(f"spyder/locale/{l.name}/" for l in (FORK / "spyder/locale").iterdir() if l.name != "fr"),  # dossier ; le .mo
@@ -111,8 +116,8 @@ def _greffons():
 def assembler(archive, fichiers=(), **k):
     """L'assembleur de qtpy6, avec les exclusions d'ici en plus (dont tout dossier tests/)."""
     k["exclure"] = [*k.get("exclure", ()), *EXCLURE]
-    fichiers = {**dict(fichiers), **{f"spyder.egg-info/{n}": FORK / "spyder.egg-info" / n  # jalon 7 : les points d'entrée
-                                     for n in ("PKG-INFO", "entry_points.txt")},  # spyder.plugins, que MainWindow.setup lit
+    fichiers = {**dict(fichiers), "spyder.egg-info/PKG-INFO": SPYDER_PKG_INFO,  # jalon 7 : les points d'entrée
+                 "spyder.egg-info/entry_points.txt": SPYDER_META / "entry_points.txt",  # spyder.plugins, que MainWindow.setup lit
                  **{f"{JUPYTER_CLIENT.name}/{n}": JUPYTER_CLIENT / n  # jalon 8a : le point d'entrée local-provisioner ;
                     for n in ("METADATA", "entry_points.txt")},  # sans lui, le repli de jupyter_client rend un module
                  **{f"{PYLSP.name}/{n}": PYLSP / n for n in ("METADATA", "entry_points.txt")},
