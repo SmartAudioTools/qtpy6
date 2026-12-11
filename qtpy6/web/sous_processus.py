@@ -58,7 +58,11 @@ def run(args, *, input=None, capture_output=False, stdout=None, stderr=None, tim
         fin = lambda code, _statut: resoudre(code)  # noqa: E731
         bloquant._connect_qt[0](p.finished, fin) if bloquant._connect_qt else p.finished.connect(fin)
         if timeout is not None:
-            QTimer.singleShot(int(timeout * 1000), lambda: resoudre(None))
+            armer = lambda: QTimer.singleShot(int(timeout * 1000), lambda: resoudre(None))  # noqa: E731
+            if p.state() == ProcessusWeb.ProcessState.Starting:  # en file ([L-79]) : le délai court de son vrai lancement
+                p.started.connect(armer)
+            else:
+                armer()
     code = bloquant._suspendre(brancher)
     if code is None:
         p.kill()

@@ -85,6 +85,8 @@ def faux_js(monkeypatch):
     monkeypatch.setattr(travailleur, "_roues", lambda: {})
     monkeypatch.setattr(travailleur, "_zipper", lambda *a, **k: b"zip")
     monkeypatch.setattr(travailleur, "_url_worker", lambda: "blob:x")
+    monkeypatch.setattr(travailleur, "_VIVANTS", [])  # les processus d'un test ne prennent pas les places du suivant
+    monkeypatch.setattr(travailleur, "_FILE", [])
     return worker
 
 
@@ -672,3 +674,79 @@ def test_processus_termine_libere_son_recepteur_et_son_worker(faux_js, monkeypat
     finally:
         asyncio.set_event_loop(None)
         boucle.close()
+
+
+def test_processus_au_dela_de_la_borne_attendent_une_place(faux_js, monkeypatch):
+    """[L-79] (W1487) : une correction de SmartTeacher lance 45 programmes, autant à la fois que de cœurs (20), chacun un
+    Pyodide de 34 à 57 Mo dans le processus de rendu (pic 2,1 Go mesuré) : la page meurt sur un poste modeste. Au-delà de
+    ``simultanes`` Workers vivants, ``start`` met le processus en file (Starting, aucun Worker) ; son stdin et sa fin de
+    fichier attendent avec lui, ``started`` ne part qu'au vrai lancement (``subprocess.run`` y arme son délai), une place
+    libérée (fin ou ``kill``) lance le suivant, et un ``kill`` en file l'en retire sans jamais créer son Worker."""
+    import asyncio  # noqa: PLC0415
+
+    from qtpy6.web import memoire_partagee  # noqa: PLC0415
+
+    crees: list = []
+
+    def nouveau(*_a, **_k):
+        crees.append(FauxWorker())
+        return crees[-1]
+
+    sys.modules["js"].Worker = types.SimpleNamespace(new=nouveau)
+    monkeypatch.setattr(memoire_partagee, "_WORKERS", [])
+    monkeypatch.setattr(memoire_partagee, "_balayages", lambda: None)
+    monkeypatch.setattr(travailleur, "_RESERVE", None)
+    monkeypatch.setitem(travailleur.REGLAGES, "simultanes", 2)
+    asyncio.set_event_loop(boucle := asyncio.new_event_loop())  # ``_mourir`` détruit le récepteur au tour suivant
+    demarres: list = []
+    p = [travailleur.ProcessusWeb() for _ in range(4)]
+    for n, q in enumerate(p):
+        q.started.connect(lambda n=n: demarres.append(n))
+        q.start(sys.executable, ["x.py"])
+        q.write(b"entree\n")
+        q.closeWriteChannel()
+    assert len(crees) == 2 and demarres == [0, 1], "au-delà de la borne, un Worker de plus est né"
+    assert p[2].state() == p[2].ProcessState.Starting and p[2].processId() == 0
+    p[3].kill()  # retiré de la file : jamais lancé, ``finished`` quand même
+    p[0]._recevoir(types.SimpleNamespace(data=types.SimpleNamespace(to_py=lambda: {"fin": 0})))
+    assert len(crees) == 3 and demarres == [0, 1, 2], "une place libérée n'a pas lancé le suivant"
+    assert [list(m) for m in crees[2].postes] == [["lancer"], ["entree"], ["entree"]], "stdin d'un processus en file perdu"
+    assert p[2].state() == p[2].ProcessState.Running
+    p[1].kill()
+    assert len(crees) == 3, "un processus tué en file a été lancé"
+    asyncio.set_event_loop(None)
+    boucle.close()
+
+
+def test_run_en_file_compte_son_delai_du_vrai_lancement(faux_js, monkeypatch):
+    """[L-79] (W1487) : un ``subprocess.run(timeout=…)`` en file derrière la borne de Workers n'a pas commencé ; son délai
+    compté dès l'appel aurait rendu « boucle infinie ? » à une variante courte qui attendait sa place (45 par correction)."""
+    import asyncio  # noqa: PLC0415
+
+    from qtpy6.QtCore import QTimer  # noqa: PLC0415
+    from qtpy6.web import bloquant, memoire_partagee, sous_processus  # noqa: PLC0415
+
+    monkeypatch.setattr(memoire_partagee, "_WORKERS", [])
+    monkeypatch.setattr(memoire_partagee, "_balayages", lambda: None)
+    monkeypatch.setattr(travailleur, "_RESERVE", None)
+    monkeypatch.setitem(travailleur.REGLAGES, "simultanes", 1)
+    asyncio.set_event_loop(boucle := asyncio.new_event_loop())
+    minuteries: list = []
+    monkeypatch.setattr(QTimer, "singleShot", staticmethod(lambda ms, *a: minuteries.append(ms)))
+    monkeypatch.setattr(bloquant, "_peut_suspendre", lambda: True)
+    occupant = travailleur.ProcessusWeb()
+    occupant.start(sys.executable, ["x.py"])
+    vus: list = []
+
+    def suspendre(brancher):
+        brancher(lambda code: None)
+        vus.append(list(minuteries))  # en file : aucun délai armé
+        occupant._recevoir(types.SimpleNamespace(data=types.SimpleNamespace(to_py=lambda: {"fin": 0})))
+        vus.append(list(minuteries))  # lancé : le délai part maintenant
+        return 0
+
+    monkeypatch.setattr(bloquant, "_suspendre", suspendre)
+    sous_processus.run([sys.executable, "y.py"], capture_output=True, timeout=60)
+    asyncio.set_event_loop(None)
+    boucle.close()
+    assert vus == [[], [60000]], "le délai d'un run en file a couru avant son lancement"

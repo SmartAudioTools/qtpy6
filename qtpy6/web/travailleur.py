@@ -46,7 +46,10 @@ import zipfile
 from qtpy6.QtCore import QCoreApplication, QObject, QTimer, Signal  # QtCore en cours de chargement : il importe ce module pour QProcess
 from qtpy6.web.preambule import _vers_python
 
-REGLAGES = {}  # configurer() : indexURL, roues, filtre
+REGLAGES = {}  # configurer() : indexURL, roues, filtre, simultanes
+SIMULTANES = 4  # Workers vivants à la fois par défaut ([L-79], mesure de W1487 au DONE Lecteur de SmartTeacher)
+_VIVANTS: list = []  # les ProcessusWeb dont le Worker tourne
+_FILE: list = []  # ceux qui attendent une place (``start`` au-delà de la borne), dans l'ordre
 _URL_WORKER = None
 _FICHIERS_WORKER = ("preambule.py", "zmq_web.py", "threading_web.py", "psutil_web.py", "pyxel_web.py",
                     "memoire_partagee.py", "socket_web.py", "son_web.py")  # de qtpy6/web, ce que le préambule du worker importe
@@ -64,15 +67,16 @@ def _nouveau_worker():
 _RESERVE = None  # prechauffer() : (worker, indexURL) — un worker neuf dont le Pyodide charge, consommé par le prochain start()
 
 
-def configurer(indexURL, roues=(), filtre=None):
+def configurer(indexURL, roues=(), filtre=None, simultanes=None):
     """Ce que ``ProcessusWeb()`` utilise : le Pyodide du worker (``indexURL`` ; sans appel, celui de ``versions.json``),
     des URL de roues (.whl) que le worker charge au premier ``import`` de leur module — le nom de distribution du
     fichier (``sqlite3-1.0.0-….whl`` → ``sqlite3``) ; paresseux : un script qui n'importe pas le module ne télécharge
     rien, le préchauffage seulement celles qu'on lui nomme (``prechauffer(modules)``). ``filtre`` : quels FICHIERS
     copier dans le worker — ``filtre(chemin absolu) -> bool``, appelé pour chaque fichier des dossiers embarqués
     (script, cwd, temporaire) ; ``None`` les copie tous. Les dossiers eux-mêmes sont toujours créés : l'application écarte ainsi ce que l'enfant
-    n'importe jamais (polices, données du parent) au lieu de le zipper à chaque ``start``."""
-    REGLAGES.update(indexURL=indexURL, roues=tuple(roues), filtre=filtre)
+    n'importe jamais (polices, données du parent) au lieu de le zipper à chaque ``start``. ``simultanes`` : combien de
+    Workers vivent à la fois (``SIMULTANES`` sans valeur) ; au-delà, ``start`` attend une place ([L-79])."""
+    REGLAGES.update(indexURL=indexURL, roues=tuple(roues), filtre=filtre, simultanes=simultanes)
 
 
 def prechauffer(modules=()):
@@ -269,11 +273,13 @@ class ProcessusWeb(QObject):
     locals().update({m.name: m for e in (ProcessChannelMode, ProcessError, ProcessState, ExitStatus, ProcessChannel,
                                          InputChannelMode) for m in e})
     finished = Signal(int, ExitStatus)  # comme QProcess ; après ExitStatus, qu'il nomme
+    started = Signal()  # comme QProcess : le Worker lancé, après une attente en file s'il y en a eu une
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.worker, self.dossier_travail, self.environnement, self._interruption = None, None, {}, None
         self.tampons, self.fusion = {"sortie": b"", "sortie_erreur": b""}, False
+        self._en_file: list = []  # les messages (stdin, zmq, signal) d'un processus en file, postés à son lancement
 
     def setProcessChannelMode(self, mode):
         self.fusion = mode == self.ProcessChannelMode.MergedChannels
@@ -327,6 +333,20 @@ class ProcessusWeb(QObject):
         if argv[0] == "-m":
             dossier = a_zipper = _source_module(cible, cwd)
         web = os.path.dirname(os.path.abspath(__file__))
+        zip_ = to_js(_zipper([a_zipper, cwd, tempfile.gettempdir()], REGLAGES.get("filtre"),
+                             [os.path.join(web, f) for f in _FICHIERS_WORKER]))
+        self._lancement = {"zip": zip_, "roues": _roues(), "env": self.environnement, "web": web,
+                           "dossier": dossier, "argv": argv, "cwd": cwd}
+        _FILE.append(self)
+        _placer()
+
+    def _lancer(self) -> None:
+        """Le Worker de ce processus, à sa place (``_placer``) : la réserve préchauffée ou un neuf, puis ce qui attendait."""
+        global _RESERVE
+        import js  # noqa: PLC0415
+        from pyodide.ffi import create_proxy  # noqa: PLC0415
+
+        lancement, self._lancement = self._lancement, None
         indexURL = _index_url()
         if _RESERVE is not None and _RESERVE[1] == indexURL:  # le worker préchauffé : son Pyodide charge depuis prechauffer()
             self.worker, _RESERVE = _RESERVE[0], None
@@ -342,21 +362,28 @@ class ProcessusWeb(QObject):
         # bytecode (``setInterruptBuffer``) : SIGINT arrête aussi un calcul qui ne dort jamais
         self._interruption = js.Uint8Array.new(js.SharedArrayBuffer.new(1)) if getattr(js, "crossOriginIsolated", False) \
             else None
-        zip_ = to_js(_zipper([a_zipper, cwd, tempfile.gettempdir()], REGLAGES.get("filtre"),
-                             [os.path.join(web, f) for f in _FICHIERS_WORKER]))
-        self.worker.postMessage(_objet({"lancer": {
-            "indexURL": indexURL, "zip": zip_, "roues": _roues(), "env": self.environnement, "web": web,
-            "dossier": dossier, "argv": argv, "cwd": cwd, "interruption": self._interruption}}), [zip_.buffer])
+        _VIVANTS.append(self)
+        self.worker.postMessage(_objet({"lancer": {**lancement, "indexURL": indexURL, "interruption": self._interruption}}),
+                                [lancement["zip"].buffer])
+        en_file, self._en_file = self._en_file, []
+        for message in en_file:
+            self._poster(message)
+        self.started.emit()
+
+    def _poster(self, message: dict) -> None:
+        """Au Worker s'il tourne, en attente s'il est en file ; rien après sa fin."""
+        if self.worker is not None:
+            self.worker.postMessage(_objet(message))
+        elif self in _FILE:
+            self._en_file.append(message)
 
     def write(self, octets):
-        if self.worker is not None:
-            self.worker.postMessage(_objet({"entree": bytes(octets).decode("utf-8")}))
+        self._poster({"entree": bytes(octets).decode("utf-8")})
         return len(octets)
 
     def _poster_zmq(self, message: dict) -> None:
         """Un message de ``zmq_web`` pour le noyau qui tourne dans ce worker."""
-        if self.worker is not None:
-            self.worker.postMessage(_objet({"zmq": message}))
+        self._poster({"zmq": message})
 
     def signaler(self, sig: int) -> None:
         """Un signal qui ne termine pas le processus (SIGINT…), livré au gestionnaire Python du Worker : page isolée, par
@@ -370,10 +397,11 @@ class ProcessusWeb(QObject):
             self.worker.postMessage(_objet({"signal": int(sig)}))
 
     def closeWriteChannel(self):
-        if self.worker is not None:
-            self.worker.postMessage(_objet({"entree": None}))
+        self._poster({"entree": None})
 
     def state(self) -> "ProcessusWeb.ProcessState":
+        if self in _FILE:
+            return self.ProcessState.Starting
         return self.ProcessState.Running if self.worker is not None else self.ProcessState.NotRunning
 
     def error(self) -> "ProcessusWeb.ProcessError":
@@ -401,9 +429,13 @@ class ProcessusWeb(QObject):
         return octets
 
     def kill(self):
-        if self.worker is None:
+        if self in _FILE:  # jamais lancé : retiré de la file, ``finished`` comme pour un tué
+            _FILE.remove(self)
+            self._lancement, self._en_file = None, []
+        elif self.worker is None:
             return
-        self._mourir()
+        else:
+            self._mourir()
         # comme QProcess : ``finished`` après le retour de ``kill`` ; ``self`` en contexte : rien si l'objet est détruit
         # entre-temps (client LSP de Spyder, jalon 8d : « Signal source has been deleted »)
         QTimer.singleShot(0, self, lambda: self.finished.emit(0, self.ExitStatus.CrashExit))
@@ -426,6 +458,9 @@ class ProcessusWeb(QObject):
         self.worker.onmessage = None
         memoire_partagee.oublier_worker(self.worker)
         self.worker = None
+        if self in _VIVANTS:
+            _VIVANTS.remove(self)
+        _placer()
         recepteur, self._recepteur = getattr(self, "_recepteur", None), None
         if recepteur is not None:  # appelé depuis ce récepteur même (« fin ») : détruit après son retour
             asyncio.get_event_loop().call_soon(_detruire, [recepteur])
@@ -461,6 +496,15 @@ class ProcessusWeb(QObject):
         self._derniere_erreur = self.ProcessError.FailedToStart
         self._arrive("sortie_erreur", f"\n■ {texte}\n")
         self.kill()  # le worker ne servira plus : le prochain ``start`` en relance un
+
+
+def _placer() -> None:
+    """Lance les processus en file, dans l'ordre, tant que les Workers vivants restent sous la borne ([L-79], W1487) :
+    une correction de SmartTeacher lance un programme par variante testée (45), autant à la fois que de cœurs, et
+    chaque Worker est un Pyodide de 34 à 57 Mo dans le processus de rendu de la page (pic de 2,1 Go à 20 à la fois)."""
+    borne = REGLAGES.get("simultanes") or SIMULTANES
+    while _FILE and len(_VIVANTS) < borne:
+        _FILE.pop(0)._lancer()
 
 
 def _psutil_web(fonction: str, pid: int) -> None:
