@@ -95,6 +95,13 @@ class ZoneDefilante(QScrollArea):
                 _salir(vue, enfant.geometry())
                 _salir(vue, enfant.geometry().translated(0, self._dy))
 
+    def repeindre(self):
+        """La vue entière repeinte, contenu et ce qui flotte dessus compris, en natif comme dans le navigateur.
+        ``viewport().update()`` n'y suffit pas : Qt retranche de la région d'un widget ses enfants opaques sans la leur
+        transmettre (l'éditeur de code d'une question restait tel quel : la barre qui suit l'éditeur de SmartTeacher
+        laissait ses copies peintes sur le voile)."""
+        _salir(self.viewport(), self.viewport().rect())
+
     def _poser(self, dy):
         """``_dy``, et la zone inscrite au relais tant qu'il est non nul : seules celles-là y sont visitées."""
         self._dy = dy

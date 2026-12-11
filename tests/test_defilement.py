@@ -93,3 +93,51 @@ def test_ce_qui_flotte_sur_le_viewport_est_repeint(app, monkeypatch):
     assert (vue, QRect(100, -20, 60, 30)) in salis or (vue, QRect(100, 20, 60, 30)) in salis
     zone._poser(0)
     zone.close()
+
+
+def test_repeindre_traverse_un_enfant_opaque(app):
+    """``viewport().update()`` ne repeint pas la vue sous un enfant opaque (Qt retranche de la région ses enfants
+    opaques) ; ``repeindre()`` la repeint entière, enfant opaque ou non (la barre qui suit l'éditeur de SmartTeacher)."""
+    from qtpy6.QtCore import QEvent, QObject, QPoint
+    from qtpy6.QtGui import QRegion
+
+    from qtpy6.QtCore import Qt
+    from qtpy6.QtWidgets import QWidget
+
+    for opaque in (True, False):
+        contenu = QWidget()
+        contenu.setMinimumHeight(600)
+        contenu.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, opaque)
+        zone = defilement.ZoneDefilante()
+        zone.setWidget(contenu)
+        zone.setWidgetResizable(True)
+        zone.resize(200, 200)
+        zone.show()
+        vue = zone.viewport()
+        app.processEvents()
+
+        def peint_par(repeint):
+            peint = []
+
+            class Espion(QObject):
+                def eventFilter(self, objet, evenement):
+                    if evenement.type() == QEvent.Type.Paint:
+                        peint.append(evenement.region().translated(objet.mapTo(vue, QPoint(0, 0))))
+                    return False
+
+            espion = Espion()
+            for widget in (vue, contenu):
+                widget.installEventFilter(espion)
+            repeint()
+            app.processEvents()
+            for widget in (vue, contenu):
+                widget.removeEventFilter(espion)
+            total = QRegion()
+            for region in peint:
+                total = total.united(region)
+            return total.intersected(vue.rect()) == QRegion(vue.rect())
+
+        assert peint_par(zone.repeindre), opaque
+        if opaque:
+            assert not peint_par(vue.update), "Qt repeint sous l'enfant opaque : repeindre() n'aurait plus de raison"
+        zone.close()
