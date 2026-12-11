@@ -179,7 +179,7 @@ class QPdfView(Calque):
         self._rappel_clavier = create_proxy(self._touche)
         vue.rappelClavier(self._rappel_clavier)
         self._navigateur = QPdfPageNavigator(self)
-        self._limite, self._masques = None, {}
+        self._limite, self._masques, self._surlignees = None, {}, {}
         self._zones_copie = self._filtre = None  # setCopyZones, setCopyFilter
         self._schemas, self._bulle, self._rappels = (), None, ()  # setUrlLinks ; les proxys, gardés autant que la vue
         self._marges, self._ecart = QMargins(6, 6, 6, 6), 3  # les défauts de QPdfView
@@ -246,6 +246,18 @@ class QPdfView(Calque):
 
     def masks(self):
         return {page: list(zones) for page, zones in self._masques.items()}
+
+    def setHighlights(self, zones):
+        """{page: [QRectF en points de la page, depuis son haut gauche]} : ces zones en jaune translucide, le texte
+        lisible dessous (``marquer`` de ``pdf_vue.js``)."""
+        from pyodide.ffi import to_js  # noqa: PLC0415
+
+        self._surlignees = {page: [QRectF(r) for r in rs] for page, rs in (zones or {}).items() if rs}
+        self._vue.marquer(to_js([[page, r.x(), r.y(), r.width(), r.height()]
+                                 for page, rs in self._surlignees.items() for r in rs]))
+
+    def highlights(self):
+        return {page: list(zones) for page, zones in self._surlignees.items()}
 
     def setSearchText(self, texte):
         """Comme en natif (pages montrées, hors masques, casse ignorée) ; ``searchResultCountChanged`` arrive quand

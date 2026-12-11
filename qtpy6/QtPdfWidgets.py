@@ -24,6 +24,7 @@ else:
     class QPdfView(_QPdfView):
         """QPdfView, plus a selection within one page (drag with the left button, Ctrl+C copies it), internal links
         followed on click, ``setPageLimit``: only the first pages are shown, ``setMasks``: zones pixelated,
+        ``setHighlights``: zones painted over like a highlighter pen,
         ``setCopyZones``: only text inside these zones selects, ``setCopyFilter``: what Ctrl+C copies is rewritten."""
 
         LINK_MARGIN = 12  # points left above a link's destination (same in the browser: pdf_vue.js)
@@ -33,6 +34,7 @@ else:
         searchResultCountChanged = Signal(int)  # setSearchText's results are known (or changed): their number
         findRequested = Signal()  # Ctrl+F pressed in the view (in the browser, where the page has the keyboard, too)
         SEARCH_MARGIN = 40  # points left above a search result scrolled to (same in pdf_vue.js)
+        HIGHLIGHT = QColor(255, 230, 0, 90)  # setHighlights' yellow (same in pdf_vue.js)
 
         def __init__(self, parent=None):
             super().__init__(parent)  # PyQt6 wants the parent, even None
@@ -44,6 +46,7 @@ else:
             self._areas = {}  # {page: _link_areas(page)}
             self._masks = {}  # setMasks: {page: [QRectF in the page's points]}
             self._blocks = {}  # {(page, index of the mask): QImage, one pixel per block}, read once
+            self._highlights = {}  # setHighlights: {page: [QRectF in the page's points]}
             self._copy_zones = self._copy_filter = None  # setCopyZones, setCopyFilter
             self._url_schemes, self._url_tip, self._tip_shown = (), None, None  # setUrlLinks ; the URL whose tooltip is shown
             self._search_text, self._results, self._current = "", [], -1  # setSearchText: [(page, [QRectF])], the current one
@@ -76,6 +79,17 @@ else:
 
         def masks(self):
             return {page: list(rectangles) for page, rectangles in self._masks.items()}
+
+        def setHighlights(self, zones):
+            """Highlights zones of the pages: ``zones`` is {page: [QRectF in the page's points, from its top left]}
+            (empty: none), each painted over in translucent yellow, its text still readable and selectable. Unlike
+            setSearchText, the zones are given, not found. Not Qt's: a qtpy6 addition, also in the browser's QPdfView."""
+            self._highlights = {page: [QRectF(r) for r in rectangles] for page, rectangles in (zones or {}).items()
+                                if rectangles}
+            self.viewport().update()
+
+        def highlights(self):
+            return {page: list(rectangles) for page, rectangles in self._highlights.items()}
 
         def setSearchText(self, text):
             """Finds ``text`` in the pages shown (setPageLimit), outside the masks (setMasks): case ignored, any run of
@@ -137,6 +151,22 @@ else:
             self._results, self._current = results, -1
             if changed or self._search_text:
                 self.searchResultCountChanged.emit(len(results))
+
+        def _highlight_zones(self):
+            """Paints setHighlights' zones over their pages."""
+            if not self._highlights:
+                return
+            painter = QPainter(self.viewport())
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(self.HIGHLIGHT)
+            for page, rectangle in self._pages().items():
+                if page not in self._highlights or not rectangle.intersects(self.viewport().rect()):
+                    continue
+                scale = rectangle.width() / self.document().pagePointSize(page).width()
+                for zone in self._highlights[page]:
+                    painter.drawRect(QRectF(rectangle.left() + zone.left() * scale, rectangle.top() + zone.top() * scale,
+                                            zone.width() * scale, zone.height() * scale))
+            painter.end()
 
         def _highlight_results(self):
             """Paints setSearchText's results over their pages, the current one darker."""
@@ -430,6 +460,7 @@ else:
                 painter.end()
             self._pixelate()
             self._veil()
+            self._highlight_zones()
             self._highlight_results()
             rectangle = self._selection and self._pages().get(self._selection[0])
             if rectangle:

@@ -61,6 +61,8 @@
 .qtpy6-pdf .trouves { position: absolute; inset: 0; z-index: 1; pointer-events: none; }
 .qtpy6-pdf .trouves div { position: absolute; background: rgba(255 230 0 / 0.43); }
 .qtpy6-pdf .trouves .courant { background: rgba(255 150 0 / 0.55); }
+.qtpy6-pdf .marques { position: absolute; inset: 0; z-index: 1; pointer-events: none; }
+.qtpy6-pdf .marques div { position: absolute; background: rgba(255 230 0 / 0.35); }
 .qtpy6-pdf-bulle { position: fixed; z-index: 2147483647; pointer-events: none; max-width: 32em; padding: 4px 8px;
                    background: #ffffe1; color: #000; border: 1px solid #767676; font: 13px sans-serif; }
 .qtpy6-pdf .page canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
@@ -121,6 +123,7 @@
       this.doc = null;
       this.limite = null;  // setPageLimit : les premières pages seules, les suivantes ne sont pas créées
       this.masques = new Map();  // setMasks : numéro de page (0 = la première) → [[x, y, l, h] en points, depuis le haut gauche]
+      this.marques = new Map();  // setHighlights : de même, les zones surlignées
       this.marges = [6, 6, 6, 6];  // setDocumentMargins (gauche, haut, droite, bas) et setPageSpacing : les défauts de QPdfView
       this.ecart = 3;
       this.largeur = 0;
@@ -272,6 +275,29 @@
       if (calque.childElementCount) cadre.append(calque);
     }
 
+    marquer(liste) {  // setHighlights : [[page, x, y, l, h], …], en jaune translucide, le texte lisible dessous
+      this.marques = new Map();
+      for (const [page, ...zone] of liste ?? []) this.marques.set(page, [...(this.marques.get(page) ?? []), zone]);
+      for (const cadre of this.div.children) this.peindreMarques(cadre);
+    }
+
+    peindreMarques(cadre) {
+      const { page, echelle } = cadre.qtpy6 ?? {};
+      if (!page) return;
+      cadre.querySelector(":scope > .marques")?.remove();
+      const zones = this.marques.get(page.pageNumber - 1);
+      if (!zones?.length) return;
+      const calque = document.createElement("div");
+      calque.className = "marques";
+      for (const [x, y, l, h] of zones) {
+        const zone = document.createElement("div");
+        Object.assign(zone.style, { left: `${x * echelle}px`, top: `${y * echelle}px`,
+                                    width: `${l * echelle}px`, height: `${h * echelle}px` });
+        calque.append(zone);
+      }
+      cadre.append(calque);
+    }
+
     allerA(index) {  // setCurrentSearchResultIndex : le résultat devient le courant, et la vue défile jusqu'à lui
       this.courant = index;
       this.surligner();
@@ -303,6 +329,7 @@
         cadre.qtpy6 = { page, echelle, generation };
         this.div.append(cadre);
         this.peindreTrouves(cadre);
+        this.peindreMarques(cadre);
         this.visibles.observe(cadre);
       }
       this.div.scrollTop = proportion * this.div.scrollHeight;

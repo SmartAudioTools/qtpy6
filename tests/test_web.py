@@ -1391,6 +1391,95 @@ def test_pdf_recherche_dans_le_navigateur(app, tmp_path, moteur):
         serveur.shutdown()
 
 
+def test_pdf_zones_surlignees_en_natif(app, tmp_path):
+    """``setHighlights`` : la zone se peint en jaune translucide sur sa page (le texte reste lisible dessous), rien hors
+    d'elle ; ``highlights()`` la rend ; {} l'efface."""
+    from qtpy6.QtPdf import QPdfDocument
+    from qtpy6.QtPdfWidgets import QPdfView
+
+    _pdf_a_chercher(tmp_path / "cours.pdf")
+    document = QPdfDocument(None)
+    document.load(str(tmp_path / "cours.pdf"))
+    vue = QPdfView(None)
+    vue.setDocument(document)
+    vue.setPageMode(QPdfView.PageMode.MultiPage)
+    vue.setZoomMode(QPdfView.ZoomMode.FitToWidth)
+    vue.resize(400, 300)
+    vue.show()
+    app.processEvents()
+    zone = QtCore.QRectF(20, 20, 200, 60)
+    vue.setHighlights({0: [zone]})
+    assert vue.highlights() == {0: [zone]}
+    app.processEvents()
+    page = vue._pages()[0]
+    echelle = page.width() / document.pagePointSize(0).width()
+    image = vue.viewport().grab().toImage()
+    dedans = image.pixelColor(round(page.left() + 30 * echelle), round(page.top() + 30 * echelle))
+    dehors = image.pixelColor(round(page.left() + 30 * echelle), round(page.top() + 100 * echelle))
+    assert dedans.red() > 200 and dedans.green() > 200 and dedans.blue() < 200, f"zone non surlignée : {dedans.name()}"
+    assert dehors.blue() > 240, f"surlignage hors de la zone : {dehors.name()}"
+    vue.setHighlights({})
+    app.processEvents()
+    assert vue.highlights() == {} and vue.viewport().grab().toImage().pixelColor(
+        round(page.left() + 30 * echelle), round(page.top() + 30 * echelle)).blue() > 240
+    vue.close()
+
+
+_SURLIGNAGE_PAGE = """<!doctype html><meta charset="utf-8"><body style="margin:0"><script type="module">
+const source = await (await fetch("js/pdf_vue.js")).text();
+const { ouvrir, vue } = eval(source)(new URL("js/pdfjs/pdf.min.mjs", location).href,
+                                     new URL("js/pdfjs/pdf.worker.min.mjs", location).href);
+const octets = new Uint8Array(await (await fetch("cours.pdf")).arrayBuffer());
+window.surligner = async zones => {
+  const v = vue();
+  v.placer(0, 0, 400, 300, true);
+  v.marquer(zones);
+  await v.afficher(ouvrir(octets.slice()));
+  const mesure = () => [...v.div.children].map(c => [...c.querySelectorAll(".marques div")].map(
+    d => [d.offsetLeft, d.offsetTop, d.offsetWidth, d.offsetHeight].map(n => n / c.qtpy6.echelle)));
+  const avant = mesure();
+  v.marquer([]);
+  const apres = mesure();
+  v.detruire();
+  return { avant, apres };
+};
+window.pret = true;
+</script>"""
+
+
+@pytest.mark.parametrize("moteur", MOTEURS)
+def test_pdf_zones_surlignees_dans_le_navigateur(app, tmp_path, moteur):
+    """``setHighlights`` dans le navigateur (``pdf_vue.js``, ``marquer``) : la zone se pose sur sa page, à sa place en
+    points, à tout zoom ; une liste vide l'efface."""
+    import functools
+    import http.server
+    import threading
+
+    _pdf_a_chercher(tmp_path / "cours.pdf")
+    (tmp_path / "js").symlink_to(RACINE / "qtpy6" / "web" / "js")
+    (tmp_path / "index.html").write_text(_SURLIGNAGE_PAGE, encoding="utf-8")
+
+    class Silencieux(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+    serveur = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Silencieux, directory=str(tmp_path)))
+    threading.Thread(target=serveur.serve_forever, daemon=True).start()
+    navigateur = ouvrir(moteur, f"http://127.0.0.1:{serveur.server_port}/index.html")
+    try:
+        debut = time.time()
+        while not navigateur.execute_script("return window.pret") and time.time() - debut < 30:
+            time.sleep(0.1)
+        r = navigateur.execute_script("return surligner([[1, 20, 20, 200, 60]]).catch(e => ({ erreur: String(e) }))")
+        assert "erreur" not in r, r
+        assert [len(p) for p in r["avant"]] == [0, 1] + [0] * (len(r["avant"]) - 2), r["avant"]
+        assert all(abs(a - b) < 1.5 for a, b in zip(r["avant"][1][0], (20, 20, 200, 60))), r["avant"]
+        assert all(not p for p in r["apres"]), r["apres"]
+    finally:
+        navigateur.quit()
+        serveur.shutdown()
+
+
 def test_pdf_lien_seul_sur_sa_ligne(app, tmp_path):
     """Un lien interne seul sur sa ligne se suit d'un clic n'importe où sur la ligne (un sommaire), pas seulement sur
     son texte ; deux liens sur une même ligne gardent chacun le leur."""
