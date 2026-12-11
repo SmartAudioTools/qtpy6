@@ -31,6 +31,7 @@ du worker reçoit des listes et des dicts ordinaires et rend de même. Elle peut
 Le worker est lu dans ce paquet (``js/travailleur.js``) et lancé depuis une URL ``blob:`` : ``indexURL`` et les URL des
 archives sont rendues absolues ici, un worker né d'un blob n'ayant pas d'adresse à laquelle les rapporter."""
 
+import asyncio
 import enum
 import importlib.resources
 import io
@@ -93,13 +94,25 @@ def prechauffer(modules=()):
     urls = [roues[m] for m in modules if m in roues]
     if _RESERVE is not None and _RESERVE[1] != indexURL:  # l'indexURL a changé (configurer) : ce worker ne servira plus
         _RESERVE[0].terminate()
+        _detruire(_RECEPTEUR_RESERVE)
         _RESERVE = None
     if _RESERVE is None:
         _RESERVE = (_nouveau_worker(), indexURL)
-        _RESERVE[0].onmessage = create_proxy(_reserve_morte(_RESERVE[0]))  # remplacé par celui du start qui le consomme
+        _RESERVE[0].onmessage = _RECEPTEUR_RESERVE[0] = create_proxy(_reserve_morte(_RESERVE[0]))  # détruit au start
     elif not urls:
         return
     _RESERVE[0].postMessage(_objet({"prechauffer": {"indexURL": indexURL, "roues": urls}}))
+
+
+def _detruire(recepteurs: list) -> None:
+    """Le proxy d'un récepteur qui ne servira plus, détruit (un PyProxy n'est jamais libéré seul : il garderait son
+    ``ProcessusWeb``, tampons compris, dans le tas WebAssembly de la page à chaque programme lancé, [L-79] W1487)."""
+    recepteur, recepteurs[0] = recepteurs[0], None
+    if recepteur is not None and hasattr(recepteur, "destroy"):
+        recepteur.destroy()
+
+
+_RECEPTEUR_RESERVE: list = [None]  # le proxy du récepteur de la réserve, détruit quand un start la consomme
 
 
 def _reserve_morte(worker):
@@ -317,6 +330,8 @@ class ProcessusWeb(QObject):
         indexURL = _index_url()
         if _RESERVE is not None and _RESERVE[1] == indexURL:  # le worker préchauffé : son Pyodide charge depuis prechauffer()
             self.worker, _RESERVE = _RESERVE[0], None
+            self.worker.onmessage = None
+            _detruire(_RECEPTEUR_RESERVE)
         else:
             self.worker = _nouveau_worker()
         self._pid = next(ProcessusWeb._pids)
@@ -405,8 +420,15 @@ class ProcessusWeb(QObject):
         return self.worker is not None
 
     def _mourir(self) -> None:
+        from . import memoire_partagee  # noqa: PLC0415
+
         self.worker.terminate()
+        self.worker.onmessage = None
+        memoire_partagee.oublier_worker(self.worker)
         self.worker = None
+        recepteur, self._recepteur = getattr(self, "_recepteur", None), None
+        if recepteur is not None:  # appelé depuis ce récepteur même (« fin ») : détruit après son retour
+            asyncio.get_event_loop().call_soon(_detruire, [recepteur])
         _psutil_web("retirer", getattr(self, "_pid", 0))
         zmq_web = sys.modules.get("qtpy6.web.zmq_web")
         if zmq_web is not None:  # plus de battement de cœur répondu pour lui : jupyter_client le voit mort

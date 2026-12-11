@@ -75,6 +75,13 @@ def enregistrer_worker(worker: Any) -> None:
             moteur.envoyer(worker, nom, sab)
 
 
+def oublier_worker(worker: Any) -> None:
+    """Page : un Worker terminé (``ProcessusWeb._mourir``) ne reçoit plus rien ; sans cela, chaque correction de
+    SmartTeacher (un Worker par programme lancé) laissait son Worker dans ``_WORKERS`` jusqu'à la fermeture de la page."""
+    if worker in _WORKERS:
+        _WORKERS.remove(worker)
+
+
 BALAYAGES = "qtpy6-balayages"
 _BALAYAGES_JS = """sab => {
   // Int32 [0] : balayages comptés par la page ; [1] : période de l'écran, en µs ; Float64 (octet 8) : instant absolu (s)

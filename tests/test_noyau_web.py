@@ -631,3 +631,44 @@ except ValueError:
 print(resource.getrlimit(resource.RLIMIT_NOFILE)[0] > 0, hasattr(resource, "getrusage"))
 """)
     assert sortie.splitlines() == ["True inf", f"{1 << 30} ({1 << 30}, {1 << 30})", "pas de hausse", "True True"]
+
+
+def test_processus_termine_libere_son_recepteur_et_son_worker(faux_js, monkeypatch):
+    """[L-79] (W1487) : chaque programme lancé (une correction de SmartTeacher) créait un PyProxy de son récepteur jamais
+    détruit, et laissait son Worker dans ``memoire_partagee._WORKERS`` : le tas de la page gardait chaque processus fini.
+    Terminé, le processus détruit son proxy (après le retour du récepteur), celui de la réserve qu'il a consommée, et
+    oublie son Worker."""
+    import asyncio  # noqa: PLC0415
+
+    from qtpy6.web import memoire_partagee  # noqa: PLC0415
+
+    class Proxy:
+        def __init__(self, f):
+            self.f, self.detruit = f, False
+            crees.append(self)
+
+        def __call__(self, *a):
+            return self.f(*a)
+
+        def destroy(self):
+            self.detruit = True
+
+    crees: list = []
+    sys.modules["pyodide.ffi"].create_proxy = Proxy
+    monkeypatch.setattr(memoire_partagee, "_WORKERS", [])
+    monkeypatch.setattr(memoire_partagee, "_balayages", lambda: None)
+    monkeypatch.setattr(travailleur, "_RESERVE", None)
+    boucle = asyncio.new_event_loop()
+    asyncio.set_event_loop(boucle)
+    try:
+        travailleur.prechauffer()
+        p = travailleur.ProcessusWeb()
+        p.start(sys.executable, ["x.py"])
+        assert len(crees) == 2 and crees[0].detruit, "proxy de la réserve consommée gardé"
+        p.kill()
+        boucle.run_until_complete(asyncio.sleep(0))
+        assert all(c.detruit for c in crees), "proxy du récepteur gardé après la fin du processus"
+        assert memoire_partagee._WORKERS == [], "Worker terminé gardé dans memoire_partagee._WORKERS"
+    finally:
+        asyncio.set_event_loop(None)
+        boucle.close()
