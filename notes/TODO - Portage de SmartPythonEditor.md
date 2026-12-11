@@ -299,6 +299,13 @@ Du plus bloquant au moins bloquant. « Niveau » : mesuré / lu dans les sources
    **Avant tout hébergement (W583, 17/11)** : `essais/spyder/site/app.zip` embarquait un journal de session
    (`qtpy6/.claude/conversations/*.jsonl`, 2 Mo) et `spyder_pyxel/.claude/`, `.mcp.json` ; site NON hébergé, donc rien
    n'est sorti. Filtres : `assembler.py` (W577) et `construire_site.py` (W583) ; garde `tests/test_site_sans_session.py`.
+   **DÉCISION DU PROFESSEUR, posée le 11/12/2026 18:17 (W1532, piste validée par le Superviseur)** : « l'éditeur en ligne
+   au même endroit que le lecteur, dans un dossier editeur, ou sur un site séparé ? ». Avis : même hôte Pages que le
+   lecteur SmartTeacher, sous-dossier `editeur/`, même chaîne `pousser_et_deployer.sh` et même file, un seul pyodide-qt
+   (cache commun). Inconvénients dits : une montée de qtpy6 publie pour les deux, et un refus de publier du lecteur
+   (`repetition_generale.py`) bloque aussi l'éditeur ; à poser avec : une sonde web de l'éditeur dans la chaîne (garde du
+   couplage, rien aujourd'hui) et un site construit depuis le COMMITÉ, pas depuis `essais/spyder/site`. Écarté : un dépôt
+   Pages à part (indépendant, mais deux Pyodide, deux déploiements). Rien ne se publie avant son mot (jamais déposé).
 8. **Pyxel, chargement des ressources** : `load("projet_monkey.pyxres")` → `Failed to open file` malgré l'injection
    (TODO son, « Suite du 12/10, 19 h 45 »). À vérifier : fichier dans le FS du noyau, cwd à `init`, `load` par chemin
    absolu. Essai : `spe_monkey.py?jeu=…`. Fichiers : `qtpy6/web/pyxel_web.py`. Niveau : mesuré (échec), cause supposée.
