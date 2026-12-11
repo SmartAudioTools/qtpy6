@@ -62,8 +62,8 @@ def test_alias_cede_encore_au_mixin_ajoute_apres_lecture():
 
 
 def test_sous_classe_qt_ne_parcourt_pas_le_mro_pour_chaque_methode():
-    """``QObject.__init_subclass__`` (``_signal_masked``, l'avertissement d'un alias de signal masqué) ne remonte le MRO
-    que pour un nom qui est celui d'un alias de signal : avant W577, une sous-classe de QPlainTextEdit à 300 méthodes
+    """Une sous-classe Qt ne remonte pas le MRO pour chaque méthode (``_signal_masked``, retiré le 11/12/2026 par W1532, le
+    faisait pour chaque nom d'alias de signal) : avant W577, une sous-classe de QPlainTextEdit à 300 méthodes
     coûtait 664 µs contre 23 µs pour une classe Python (×29, mesuré) ; 81 µs après (×3,7). Borne à ×12."""
     corps = {f"methode_{i}": (lambda self: None) for i in range(300)}
 

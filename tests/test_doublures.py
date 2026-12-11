@@ -151,11 +151,11 @@ def test_alias_signal_cede_au_mixin(app):
 # --- W547 : alias snake_case des signaux (D1, item 3 du TODO Portage) -----------------------------------------------------
 def test_alias_signal_et_slot_homonyme(app):
     """L'alias ``text_changed`` est le signal ``textChanged`` (objet et classe) ; une méthode homonyme d'une sous-classe,
-    connectée au signal, le masque sans planter (avant D1 : code 139, ``essais/alias_signal_slot.py``) et qtpy6 le dit
-    à la définition de la classe."""
+    connectée au signal, le masque sans planter (avant D1 : code 139, ``essais/alias_signal_slot.py``), en silence : le
+    code natif tourne tel quel, aucun avertissement (le professeur, 11/12/2026, W1532 : « c'est QtPy6 qui doit [...] mettre
+    toutes les doublures et tout ce qu'il faut pour que le code natif fonctionne quasiment tel quel »)."""
     import warnings
 
-    from qtpy6._binding import SignalAliasMasked
     from qtpy6.QtWidgets import QLineEdit
 
     assert QLineEdit.text_changed is QLineEdit.textChanged
@@ -171,8 +171,7 @@ def test_alias_signal_et_slot_homonyme(app):
             def text_changed(self, texte):
                 recus.append(("slot", texte))
 
-    from qtpy6 import PYSIDE6
-    assert [a.category for a in avertis] == ([SignalAliasMasked] if PYSIDE6 else [])  # PyQt6 : pas d'avertissement
+    assert [str(a.message) for a in avertis] == []
     champ, autre = Champ(), QLineEdit()
     autre.text_changed.connect(lambda t: recus.append(("alias", t)))
     champ.setText("abc")
