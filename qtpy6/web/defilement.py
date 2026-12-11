@@ -38,7 +38,7 @@ et une fois l'image de Qt relevée ; sinon, et en natif, une QScrollArea ordinai
 
 from qtpy6.QtCore import QEvent, QObject, QPoint, QRect, Qt, QTimer
 from qtpy6.QtGui import QImage, QPainter, QRegion
-from qtpy6.QtWidgets import QApplication, QScrollArea, QWidget
+from qtpy6.QtWidgets import QApplication, QScrollArea, QStyle, QStyleOption, QWidget
 
 from . import navigateur
 
@@ -49,6 +49,19 @@ class ZoneDefilante(QScrollArea):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._dy = 0  # décalage du viewport (px logiques, vers le bas si positif) dû à l'image de Qt à la prochaine image
+        self._opacifieur = _Opacifieur(self)
+
+    def setWidget(self, widget):
+        if self.widget() is not None:
+            self._opacifieur.lacher(self.widget())
+        super().setWidget(widget)
+        self._opacifieur.suivre(widget)
+
+    def takeWidget(self):
+        widget = super().takeWidget()
+        if widget is not None:
+            self._opacifieur.lacher(widget)
+        return widget
 
     def showEvent(self, evenement):
         super().showEvent(evenement)
@@ -68,7 +81,10 @@ class ZoneDefilante(QScrollArea):
     def scrollContentsBy(self, dx, dy):
         contenu, vue = self.widget(), self.viewport()
         r = vue.devicePixelRatioF()
-        if not ACTIF or not navigateur() or dx or not dy or contenu is None or not contenu.updatesEnabled() or r != int(r):
+        if (not ACTIF or not navigateur() or dx or not dy or contenu is None or not contenu.updatesEnabled()
+                or r != int(r) or (_qt_decale() and opaque(contenu))):
+            if self._dy:  # un pas précédent qui attendait son décalage ne l'aura pas : tout le viewport à repeindre
+                _salir(vue, vue.rect())
             self._poser(0)
             super().scrollContentsBy(dx, dy)
             return
@@ -121,6 +137,86 @@ class ZoneDefilante(QScrollArea):
         decaler_lignes(image, p.x() * r, p.y() * r, vue.width() * r, vue.height() * r, dy * r)
         # Qt-WASM n'envoie au canevas que ce qu'il peint : les lignes décalées hors de la bande, il faut les lui envoyer
         vue.window().backingStore().flush(QRegion(QRect(p, vue.size())), vue.window().windowHandle())
+
+
+def _qt_decale() -> bool:
+    """Le Qt du navigateur décale lui-même la surface d'un contenu opaque (``QWasmBackingStore::scroll``) : le
+    Pyodide-PySide6 de qtpy6 depuis 0.29.3.7 (``wasm/patches/qtbase-wasm-defilement.patch``), pas le Pyodide-Qt de PyQt6
+    (JarrettSJohnson, 0.29.3.0). Aucun marqueur n'est lisible à l'exécution : la liaison décide, et
+    ``test_le_qt_qui_decale_est_celui_qui_est_servi`` échoue si une version épinglée de ``versions.json`` change."""
+    from qtpy6 import API  # noqa: PLC0415 - liaison choisie à l'import de qtpy6
+
+    return API == "pyside6"
+
+
+def opaque(widget: QWidget) -> bool:
+    """``widget`` opaque au sens de Qt (``QWidgetPrivate::updateIsOpaque``, Qt 6.10, hors fenêtre) : c'est la condition
+    pour que Qt décale ses pixels au lieu de tout repeindre (``moveRect``, ``scrollRect`` : ``accelerateScroll``). Un fond
+    posé par la seule feuille de style (``WA_StyledBackground``) ne compte pas ; ``autoFillBackground`` avec le pinceau
+    opaque que la feuille de style pose au rôle de fond, si. Lu à chaque pas sur le widget réel."""
+    if widget.graphicsEffect() is not None:
+        return False
+    if widget.testAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent) or widget.testAttribute(Qt.WidgetAttribute.WA_PaintOnScreen):
+        return True
+    pinceau = widget.palette().brush(widget.backgroundRole())
+    return widget.autoFillBackground() and pinceau.style() != Qt.BrushStyle.NoBrush and pinceau.isOpaque()
+
+
+def fond_style_opaque(widget: QWidget) -> bool:
+    """La feuille de style pose à ``widget`` un fond uni OPAQUE : ``QStyleSheetStyle::polish`` met alors son pinceau au
+    rôle de fond de la palette (``configurePalette``) ; une image de fond seule, un fond translucide ou aucun fond n'y
+    mettent rien d'opaque."""
+    pinceau = widget.palette().brush(widget.backgroundRole())
+    return (widget.testAttribute(Qt.WidgetAttribute.WA_StyledBackground) and pinceau.style() == Qt.BrushStyle.SolidPattern
+            and pinceau.isOpaque())
+
+
+class _Opacifieur(QObject):
+    """Le contenu d'une zone défilante dont la feuille de style pose un fond uni opaque est déclaré opaque
+    (``WA_OpaquePaintEvent``) et son fond peint ici, avant son propre ``paintEvent`` : Qt décale alors ses pixels au
+    défilement au lieu de tout repeindre, en natif comme dans le navigateur (où ``ZoneDefilante`` le laisse faire).
+    ``autoFillBackground`` ne s'y prête pas : la feuille de style le retire à chaque polissage d'un widget qui a un fond
+    (``QStyleSheetStyle::polish``, qstylesheetstyle.cpp:2952). Le fond est relu à chaque polissage, changement de style
+    ou de palette (feuille de style reposée, thème) : redevenu translucide ou absent, l'attribut est retiré et le
+    contenu peint comme avant ; le fond peint est celui du style courant, jamais un fond retenu. Un
+    ``WA_OpaquePaintEvent`` posé par l'application elle-même n'est ni retiré ni repeint."""
+
+    RELIRE = (QEvent.Type.Polish, QEvent.Type.StyleChange, QEvent.Type.PaletteChange)
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.contenus = set()  # ceux dont l'attribut est posé ici
+
+    def suivre(self, contenu):
+        contenu.installEventFilter(self)
+        self.relire(contenu)
+
+    def lacher(self, contenu):
+        contenu.removeEventFilter(self)
+        if contenu in self.contenus:
+            self.contenus.discard(contenu)
+            contenu.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, False)
+
+    def relire(self, contenu):
+        a_moi = contenu in self.contenus
+        if not a_moi and contenu.testAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent):
+            return  # l'application l'a posé : il peint lui-même son fond
+        if fond_style_opaque(contenu) != a_moi:
+            (self.contenus.discard, self.contenus.add)[not a_moi](contenu)
+            contenu.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, not a_moi)
+            contenu.update()
+
+    def eventFilter(self, objet, evenement):
+        if evenement.type() in self.RELIRE:
+            self.relire(objet)
+        elif evenement.type() == QEvent.Type.Paint and objet in self.contenus:
+            option = QStyleOption()
+            option.initFrom(objet)
+            peintre = QPainter(objet)
+            peintre.setClipRegion(evenement.region())
+            objet.style().drawPrimitive(QStyle.PrimitiveElement.PE_Widget, option, peintre, objet)
+            peintre.end()
+        return False
 
 
 def _salir(widget, rect):
