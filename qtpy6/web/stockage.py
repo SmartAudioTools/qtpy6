@@ -366,8 +366,24 @@ _IDBFS_JS = r"""
   const montes = new Set();
   I.syncfs = (mount, populate, cb) => enfiler(mount, (libre) =>
     (populate ? restaurer : copierSeul)(mount, populate, (err) => { libre(); cb(err); }));
+  // IDBFS appelle queuePersist depuis node_ops.rename, AVANT que FS.rename ait remis le nœud dans sa table des noms : la
+  // copie immédiate y relisait le nouveau nom et levait ENOENT (errno 44). Elle part donc à la fin de FS.rename, dans
+  // la même tâche ([CAD-7], W1503).
+  let renommage = 0;
+  const apresRenommage = new Set(), renommer = FS.rename;
+  FS.rename = (...args) => {
+    renommage++;
+    try { return renommer(...args); } finally {
+      if (--renommage === 0) {
+        const attente = [...apresRenommage];
+        apresRenommage.clear();
+        for (const m of attente) I.queuePersist(m);
+      }
+    }
+  };
   I.queuePersist = (mount) => {  // autoPersist : tout de suite si possible, sinon la copie complète
     montes.add(mount);
+    if (renommage) { apresRenommage.add(mount); return; }
     // une copie en vol a pris sa liste et ses contenus avant cette écriture : la copie immédiate ne l'attend pas (la page
     // peut partir avant elle), et une copie complète la suit quand même
     const enVolSurCeMontage = !!(mount.qtpy6File && mount.qtpy6File.length);

@@ -210,6 +210,15 @@ def test_onglet_ferme_dans_la_tache_de_l_ecriture():
     assert r["relu"] == "écrit puis onglet fermé" and r["mtime_relu"] == r["mtime"] and r["n"] == 201, r
 
 
+def test_un_renommage_est_copie_tout_de_suite_sans_erreur():
+    """Reste de l'étape 3 ([CAD-7], W1357 puis W1503) : IDBFS appelle queuePersist depuis node_ops.rename, AVANT que
+    FS.rename ait remis le nœud dans sa table des noms ; la copie immédiate y relisait le nouveau nom et levait ENOENT
+    (errno 44, une fois par visite), puis retombait sur la copie complète, au tour de boucle suivant."""
+    r = idbfs("renommage")
+    assert r["avertis"] == [] and r["immediate"] >= 1, r
+    assert r["final"] == "sûr" and r["temporaire"] is False, r
+
+
 def test_temoin_sans_copie_immediate_l_onglet_ferme_perd_le_fichier(tmp_path):
     texte = Path(stockage.__file__).read_text(encoding="utf-8")
     sans = texte.replace("try { fait = immediate(mount); }", "try { fait = false; }")

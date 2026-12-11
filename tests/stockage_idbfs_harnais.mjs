@@ -222,6 +222,28 @@ return erreur
   res.restant = globalThis.putLeve;
   res.retenue = (ecouteurs.beforeunload ?? []).length;
   res.ecrit = lire(new Map(bases["/home/pyodide/persist/A"].donnees), "/home/pyodide/persist/A/x.txt");
+} else if (cas === "renommage") {
+  // une écriture par fichier temporaire puis os.replace (ce que font QSaveFile et les enregistrements sûrs) : la copie
+  // immédiate ne doit pas lever (ENOENT au milieu de FS.rename), et la base doit avoir le fichier final sans le temporaire
+  const avertis = [], warn = console.warn;
+  console.warn = (...a) => avertis.push(a.map(String).join(" "));
+  const py = await pyodide();
+  await executer(py, `
+import os
+from qtpy6.web import stockage
+A = "/home/pyodide/persist/A"
+stockage.monter(A)
+with open(f"{A}/f.tmp", "w") as f:
+    f.write("sûr")
+os.replace(f"{A}/f.tmp", f"{A}/f.txt")
+`);
+  await new Promise((ok) => setTimeout(ok, 200));  // les transactions validées
+  console.warn = warn;
+  res.avertis = avertis.filter((t) => t.includes("qtpy6.web.stockage"));
+  res.immediate = globalThis.qtpy6Stockage?.commises?.["/home/pyodide/persist/A/f.txt"] ?? 0;
+  const photo = new Map(bases["/home/pyodide/persist/A"].donnees);
+  res.final = lire(photo, "/home/pyodide/persist/A/f.txt");
+  res.temporaire = photo.has("/home/pyodide/persist/A/f.tmp");
 } else if (cas === "fermeture") {
   // l'application écrit un fichier (200 autres déjà copiés) ; la page part dans la même tâche, après la fermeture du
   // fichier : un processus enfant (la page) meurt à pagehide, rien de ce qu'il lancerait ensuite n'a lieu. Une page
