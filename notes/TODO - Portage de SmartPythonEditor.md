@@ -249,6 +249,14 @@ Du plus bloquant au moins bloquant. « Niveau » : mesuré / lu dans les sources
      `essais/spyder/preparer.py:69-86`, parce que le `qtpy` du fork lit PySide6 directement. Existant : rien dans
      `qtpy6/` (grep `PySide6.QtWebEngine` → 0). À faire dans qtpy6, comme pour les autres modules absents de WASM
      (faisabilité, « Doublure QWebEngineView », POINTS OUVERTS) ; à trancher avec la question du qtpy du fork (D5).
+     **FAIT (W1532, 11/12/2026, mesuré en page)** : `qtpy6/_qtpy.py`, le chercheur de qtpy (étendu, pas doublé) sert
+     aussi, sous emscripten seulement, un `PySide6.X` qu'aucun autre chercheur ne trouve et dont qtpy6 a `qtpy6.X`
+     (les noms de la doublure) ; un module présent dans la page garde le vrai, le natif est inchangé. Alternative
+     écartée : poser `sys.modules['PySide6.QtWebEngine*']` dans chaque application (preparer.py), contraire au principe
+     de l'item 3. Test `tests/test_doublures.py::test_module_pyside6_absent_du_navigateur_est_la_doublure_qtpy6`
+     (rouge sans le correctif) ; sonde Firefox `SmartTeacher_essais/equipe/w1532/sonded5/` : avant
+     « ModuleNotFoundError: No module named 'PySide6.QtWebEngineWidgets' », après « servi :
+     qtpy6.web.moteur_web.QWebEngineView », `PySide6.QtWidgets` reste le vrai. QtCore complété : déjà fait (W567, 12/11).
    - b. `travailleur.configurer("./pyodide-qt/")` sous `if sys.platform == "emscripten"` : `spe.py:71-73`. Existant :
      `qtpy6/web/travailleur.py:66` (`configurer`), `:77` (`prechauffer`). Où vit la liste des roues : D4.
      **FAIT (W559, 12/11, non commité à l'écriture)** : le Worker prend par défaut le Pyodide et les roues de la page
@@ -598,6 +606,7 @@ Du plus bloquant au moins bloquant. « Niveau » : mesuré / lu dans les sources
   **Décidé par l'utilisateur, 12/11 18:01 : la page** (Pyodide et roues de la page par défaut) ; **D6 : utf-8 sinon
   chardet réel**. Nuance de règle du même jour dans `CLAUDE.md` (branche emscripten évitée, pas interdite). Note W559.
 - **D5. Le qtpy du fork** : qtpy6 pose-t-il lui-même ses doublures sous les noms `PySide6.*` (item 4a) ?
+  Décidé (Superviseur, 11/12/2026, W1532, au principe dicté par le professeur à l'item 3) : oui, fait en 4a.
 - **D6. `chardet`** : doublure `utf-8` (63 Mio de moins, un fichier d'un autre encodage mal lu) ou chardet réel.
 - **D7. Vrais threads** (pthreads) : essai de faisabilité en mode plan, ordre (a)/(b)/(c) du TODO son ; décidé « à
   partir de jeudi » (15/10), pas d'entrée depuis dans les notes.

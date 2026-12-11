@@ -12,6 +12,7 @@ once, at the first ``qtpy.Qt*`` import. Not served: ``qtpy.uic`` (no user found 
 import importlib
 import importlib.abc
 import importlib.machinery
+import importlib.util
 import sys
 import types
 
@@ -50,16 +51,52 @@ def ecrire_pth(dossier=None):
 
 
 class _Chercheur(importlib.abc.MetaPathFinder, importlib.abc.Loader):
+    _en_cours = set()  # PySide6.X being looked up: qtpy6.X may import it itself (no loop)
+
     def find_spec(self, fullname, path=None, target=None):
         if fullname == 'qtpy' or fullname.startswith('qtpy.'):
             return importlib.machinery.ModuleSpec(fullname, self, is_package=fullname == 'qtpy')
+        if sys.platform == 'emscripten' and fullname.startswith('PySide6.') and fullname.count('.') == 1:
+            return self._doublure(fullname, path, target)
         return None
 
+    def _doublure(self, fullname, path, target):
+        """In the browser, a PySide6 module that Qt-WASM lacks (QtWebEngineWidgets…) is qtpy6's doublure of it, so that
+        code written for PySide6 alone runs unchanged (the user, 11/12/2026 16:10: « n'importe quelle application […]
+        native puisse marcher directement sur le web sans adaptation », W1532). A module the page has keeps the real."""
+        nom = fullname.partition('.')[2]
+        if fullname in self._en_cours:
+            return None
+        self._en_cours.add(fullname)
+        if path is None:  # asked outside an import (find_spec): PySide6's own path, as the import system gives it
+            path = getattr(importlib.import_module('PySide6'), '__path__', None)
+        try:
+            for chercheur in sys.meta_path:
+                if chercheur is not self and getattr(chercheur, 'find_spec', None) is not None:
+                    if chercheur.find_spec(fullname, path, target) is not None:
+                        return None
+            if f'qtpy6.{nom}' not in sys.modules and importlib.util.find_spec(f'qtpy6.{nom}') is None:
+                return None
+        finally:
+            self._en_cours.discard(fullname)
+        return importlib.machinery.ModuleSpec(fullname, self)
+
     def create_module(self, spec):
+        if spec.name.startswith('PySide6.'):
+            return _pyside6(spec.name.partition('.')[2])
         return _paquet() if spec.name == 'qtpy' else _sous_module(spec.name.partition('.')[2])
 
     def exec_module(self, module):
         pass
+
+
+def _pyside6(nom):
+    """``PySide6.<nom>`` in the browser when Qt-WASM lacks it: the names of ``qtpy6.<nom>``."""
+    source = importlib.import_module(f'qtpy6.{nom}')
+    m = types.ModuleType(f'PySide6.{nom}', source.__doc__)
+    m.__dict__.update((n, v) for n, v in vars(source).items() if not n.startswith('__'))
+    m.__getattr__ = lambda n: getattr(source, n)
+    return m
 
 
 # --- qtpy -------------------------------------------------------------------------------------------------------------

@@ -379,3 +379,27 @@ def test_alias_methode_signature_par_la_classe():
     w = Page()
     Page.set_window_title(w, 'W567')  # l'appel par la classe marche toujours
     assert w.windowTitle() == 'W567'
+
+
+# --- W1532 : D5, un module PySide6 absent de Qt-WASM est la doublure de qtpy6 (code écrit pour PySide6 seul) -------------
+def test_module_pyside6_absent_du_navigateur_est_la_doublure_qtpy6(monkeypatch):
+    """Dans la page, ``import PySide6.QtFactice`` (module que Qt-WASM n'a pas, comme QtWebEngineWidgets) rend les noms de
+    ``qtpy6.QtFactice`` au lieu de ModuleNotFoundError ; un module présent garde le vrai ; en natif, rien ne change."""
+    import importlib
+    import sys
+    import types
+
+    from qtpy6._qtpy import _Chercheur
+    doublure = types.ModuleType("qtpy6.QtFactice")
+    doublure.QFactice = type("QFactice", (), {})
+    monkeypatch.setitem(sys.modules, "qtpy6.QtFactice", doublure)
+    chercheur = _Chercheur()
+    monkeypatch.setattr(sys, "meta_path", [chercheur, *sys.meta_path])
+
+    assert chercheur.find_spec("PySide6.QtFactice") is None  # natif : inchangé
+    monkeypatch.setattr(sys, "platform", "emscripten")
+    assert chercheur.find_spec("PySide6.QtGui") is None  # présent dans la page : le vrai
+    monkeypatch.delitem(sys.modules, "PySide6.QtFactice", raising=False)
+    module = importlib.import_module("PySide6.QtFactice")
+    monkeypatch.delitem(sys.modules, "PySide6.QtFactice")
+    assert module.QFactice is doublure.QFactice
