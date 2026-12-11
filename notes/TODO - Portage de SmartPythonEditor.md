@@ -85,7 +85,7 @@ Du plus bloquant au moins bloquant. « Niveau » : mesuré / lu dans les sources
      **sans parade 3/3 noyau vivant** (« JEU load OK », K4 du noyau, aucune erreur du Worker), **avec parade 3/3** ;
      erreurs côté PAGE (pyodide-qt 0.29.3, hors patch : promisingApply, fatal shibokensupport, NoGilError puis
      `index out of bounds`) 2/3 sans, 1/3 avec : non significatif. La parade n'apporte rien de mesurable au noyau avec le
-     patch. **D2 reste au professeur** (aucune décision prise). Note `notes/2026-11-17 - Pyodide patché dans le site (W583).md`.
+     patch. D2 close depuis (voir plus haut et « D2 » des décisions : (D), patch en place, W584, 17/11). Note `notes/2026-11-17 - Pyodide patché dans le site (W583).md`.
    - Niveau : mesuré (triangle passé par l'utilisateur le 12/10 à 19 h 45 avec le patch).
    - Décision à prendre (section « Décisions », D2 : options A, B, C). Puis l'item 1 bis.
    - **W545, 12/11 14:15 (note `2026-11-12 - Doublure GC du Worker (W545).md`)** : parade factorisée avec `_ramasser`
@@ -360,7 +360,11 @@ Du plus bloquant au moins bloquant. « Niveau » : mesuré / lu dans les sources
       applications) ; repli Firefox mesuré (sonde), boutons vus sous Blink ; mesuré dans le Chromium du professeur
       (choix, une recopie pour 101 écritures, Réautoriser après fermeture : 101 fichiers retrouvés). Fait.
       Note `2026-11-12 - Dossier Chrome comme emplacement persistant (W556).md` ;
-    - couche Dropbox par élève : hors qtpy6 (SmartTeacher), raccordement professeur à décider ;
+    - couche Dropbox par élève : hors qtpy6 (SmartTeacher). Décision prise, couverte par [CAD-7] :
+      `SmartTeacher_essais/equipe/w1284/PLAN_CAD-7.md` § 13 (le professeur, 06/12/2026 23:43 : « oui l'isolement par
+      l'interface suffit » → un dossier par élève dans le dossier de l'application, clé Dropbox de la page, ni compte
+      élève ni serveur intermédiaire) et § 6 (élèves sans compte). Reste, sans décision : le raccordement de l'éditeur
+      à ce dossier (W1526, 11/12/2026, après W1503) ;
     - `EN_RETARD` : FAIT (W551, 12/11), retiré, les six fichiers du fork sont identiques à l'installé (`cmp`) ;
     - Interpréteur : chemin factice `/pyodide/3.13/bin/python` dans `spe.py` ; `custom` reste faux. FAIT (W559, 12/11) : `qtpy6.web._executable`
       donne à `sys.executable` un vrai fichier au chemin pyenv ; spe.py écrit `sys.executable`. Mesuré page.
