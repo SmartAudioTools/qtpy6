@@ -593,12 +593,23 @@ Du plus bloquant au moins bloquant. « Niveau » : mesuré / lu dans les sources
     l'échec le dit alors (« effet non venu en 10 s », écrit par `tourner`), jamais une sortie vide.
 27. **Page : fatale « PyThreadState_Get … GIL is released » pendant un `threading_web.wait` suspendu par JSPI**
     (12/12/2026, W1527, Superviseur : « écris l'item au TODO qtpy6 avec les piles et les conditions p3/i1/i2 » ; niveau :
-    observé 2 fois sur 6 essais, intermittent). Banc : `qtpy6_essais/equipe/w1527/` (archive 4c84bc0 + branchement du son,
-    `sonde.sh`, `CONDITIONS.md`), sonde Firefox headless, `spe_monkey.py`, jeu ex02 de Monkey, `son=1`. p3 (`pompe=1`) :
-    fatale à 34,6 s dans pyodide-qt (la page), puis « index out of bounds » et 24 942 « Recursive call to fatal_error ».
-    i1 (pompe imbriquée) : 27 NoGilError, 21 « index out of bounds ». i2 : la page plante (22 index out of bounds,
-    28 NoGil) alors que la pompe du Worker ne mixe rien (0 appel imbriqué sur 63 001) : le son n'en est pas la cause.
-    p4, p5, p6 (mêmes conditions) : 0 erreur. Pile suspendue : `bloquant._pyodide_suspendre` l.45 ← `_suspendre` l.191
+    NON REPRODUIT, 1 fatale sur 20 lancements p3, 0 sur les 19 suivants, W1559 [CAD-3]). Banc : `qtpy6_essais/equipe/w1527/`
+    (archive 4c84bc0 + branchement du son, `sonde.sh`, `CONDITIONS.md`), sonde Firefox headless, `spe_monkey.py`, jeu
+    ex02 de Monkey, `son=1`. p3 (`pompe=1`) : fatale à 34,6 s dans pyodide-qt (la page), puis « index out of bounds » et
+    24 942 « Recursive call to fatal_error » ; trace gardée : `qtpy6_essais/equipe/w1527/p3.console.log` (l.165).
+    RECTIFICATION (W1559) : i1 et i2 ne sont PAS des reproductions, leurs « index out of bounds » et NoGilError viennent
+    APRÈS « Marionette Stopped listening » (fermeture de Firefox par la sonde, l.532 > 484 et l.666 > 620 ; artefact de
+    fermeture, item 1 bis, W584). Code de p3 = code d'aujourd'hui (sonde mise à part), pyodide-qt inchangé depuis le 11/10.
+    Mesures W1559 (12/12, charge ≈ 105-126) : série c, N=8, `pyodide.asm.js` instrumenté (saveState/restoreState de
+    suspenders.c enveloppés : PyThreadState courant, lié au gilstate, gardé, restauré) : 0 fatale, ≈ 450 000 bascules
+    JSPI sans aucun tstate NULL ni incohérent (≈ 40 % de reprises hors LIFO, normales) ; série d, N=8, non instrumentée :
+    0 fatale. Banc prêt : `SmartTeacher_essais/equipe/w1559/` (`CONDITIONS.md`, `instrumenter.py`, `site/`) ;
+    `cd …/w1559 && SITE=$PWD sh serie.sh <préfixe> <N>` (instrumenté) ou `sh serie.sh <préfixe> <N>` (site w1527).
+    À RELEVER À LA PROCHAINE RÉCIDIVE pour qu'elle serve de reproduction : la console ENTIÈRE (`*.console.log`, ligne de
+    la fatale AVANT « Marionette Stopped », sinon c'est la fermeture), la requête exacte, la révision qtpy6 et le site,
+    l'heure et la charge (`uptime`, `free -g`), les deux piles faulthandler (suspendue et en cours) ; de préférence
+    sur le site instrumenté de w1559, dont le vidage « W1559 VIDAGE FATAL » donne les 60 dernières bascules.
+    Pile suspendue de p3 : `bloquant._pyodide_suspendre` l.45 ← `_suspendre` l.191
     ← `fils._pause` l.24 ← `fils._attendre` l.32 ← `threading_web.attendre` l.81 ← `wait` l.129 ←
     `jupyter_client/channels.py _async_run` l.145. Pile en cours : `bloquant.traiter_` l.574 ← qtconsole
     `console_widget._show_prompt` l.2579 ← spyder `debugging._show_prompt` l.707 ← `jupyter_widget._show_interpreter_prompt`
@@ -607,7 +618,8 @@ Du plus bloquant au moins bloquant. « Niveau » : mesuré / lu dans les sources
     `jupyter_client threaded._handle_recv` l.152 ← `zmq_web._livrer` l.939 ← `bloquant` tache l.210 ← asyncio
     `events._run` ← `bloquant f_` l.101 ← webloop `run_handle` l.453. Lecture : la webloop rentre (relais d'un message
     zmq) pendant qu'une autre tâche est suspendue dans `wait` ; patch Pyodide pystate (item 1 bis c.) en place.
-    Porteur : à désigner par le Superviseur.
+    Aucun code tant qu'il n'y a pas de reproduction (Superviseur, 12/12/2026 18:20 : « Sans reproduction, ni la cause
+    ni un correctif ne se prouvent »). Porteur : celui qui observe la récidive.
 
 ## Décisions à prendre par l'utilisateur
 
