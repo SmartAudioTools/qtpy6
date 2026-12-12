@@ -145,6 +145,8 @@ def completer(pyxel: Any) -> None:
         _canvas(width, height)
         etat["fps"] = kwargs.get("fps") or 30
         etat["boucle"], etat["t"] = None, time.monotonic()  # t : départ du repli au temps (voie step : pas de run)
+        from qtpy6.web import son_web  # noqa: PLC0415
+        son_web.doubler()  # l'AudioContext du Worker, que SDL ouvre dans init ([CAD-4])
         avant = os.getcwd()
         init(width, height, *args, **kwargs)
         _cwd_du_jeu(avant)

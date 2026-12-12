@@ -9,6 +9,13 @@ essais et pièges : `notes/2026-10-12 - Pyxel dans la page.md`.
   `memoire_partagee.reconcilier()` (le sleep bloquant, comme pour les images) ; échantillons poussés dans un anneau
   `SharedArrayBuffer`, joués dans la page par un AudioWorklet. Vérification : la page compte les échantillons non nuls
   reçus. Rien du greffon ni de l'éditeur ne change.
+  **Branché (W1527, 12/12/2026, [CAD-4] de SmartTeacher)** : `son_web.doubler()` dans `pyxel_web.init_web`, l'anneau
+  créé par `memoire_partagee.installer()` côté page (`_anneau_du_son`) ; tests `test_init_double_le_son_avant_celui_de_pyxel`
+  et `test_page_envoie_l_anneau_du_son_a_chaque_worker`. Mesuré au banc (sonde Firefox headless, spe_monkey ex02,
+  `/DATA/Python/qtpy6_essais/equipe/w1527/`) : pompe par la minuterie du moteur 68 001 fois, 68 000 tampons non
+  nuls écrits dans l'anneau, 0 erreur. Non mesurable dans le bac : l'`AudioContext` de la page y reste « suspended »
+  (pas de sortie audio), la page ne lit donc rien de l'anneau. **Reste : l'écoute réelle, geste du professeur** (lancer
+  un jeu Pyxel avec du son dans SmartPythonEditor web, page isolée, et dire s'il s'entend).
 - [ ] **`SystemError: Cannot enter a promising task…`** : c'est `ast.parse` dans le noyau, appelé par `%runfile`
   (triangle « Exécuter », F5) — le noyau plante, un jeu d'élève ne se lance pas par le bouton. Isolé le 12/10
   (`notes/2026-10-12 - Pyxel dans la page.md`, essai `spe_monkey.py`). Le 12/10 à 17 h : c'est en fait le ramasse-miettes

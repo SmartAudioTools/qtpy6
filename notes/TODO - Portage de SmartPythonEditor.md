@@ -591,6 +591,23 @@ Du plus bloquant au moins bloquant. « Niveau » : mesuré / lu dans les sources
     20 sur 20 verts à la même charge, `test_web.py` entier 103 verts. Rien à corriger dans qtpy6.web.
     Ce que le plafond attrape à tort : une machine si chargée que la boîte (minuterie de 30 ms) ne se referme pas en 10 s ;
     l'échec le dit alors (« effet non venu en 10 s », écrit par `tourner`), jamais une sortie vide.
+27. **Page : fatale « PyThreadState_Get … GIL is released » pendant un `threading_web.wait` suspendu par JSPI**
+    (12/12/2026, W1527, Superviseur : « écris l'item au TODO qtpy6 avec les piles et les conditions p3/i1/i2 » ; niveau :
+    observé 2 fois sur 6 essais, intermittent). Banc : `qtpy6_essais/equipe/w1527/` (archive 4c84bc0 + branchement du son,
+    `sonde.sh`, `CONDITIONS.md`), sonde Firefox headless, `spe_monkey.py`, jeu ex02 de Monkey, `son=1`. p3 (`pompe=1`) :
+    fatale à 34,6 s dans pyodide-qt (la page), puis « index out of bounds » et 24 942 « Recursive call to fatal_error ».
+    i1 (pompe imbriquée) : 27 NoGilError, 21 « index out of bounds ». i2 : la page plante (22 index out of bounds,
+    28 NoGil) alors que la pompe du Worker ne mixe rien (0 appel imbriqué sur 63 001) : le son n'en est pas la cause.
+    p4, p5, p6 (mêmes conditions) : 0 erreur. Pile suspendue : `bloquant._pyodide_suspendre` l.45 ← `_suspendre` l.191
+    ← `fils._pause` l.24 ← `fils._attendre` l.32 ← `threading_web.attendre` l.81 ← `wait` l.129 ←
+    `jupyter_client/channels.py _async_run` l.145. Pile en cours : `bloquant.traiter_` l.574 ← qtconsole
+    `console_widget._show_prompt` l.2579 ← spyder `debugging._show_prompt` l.707 ← `jupyter_widget._show_interpreter_prompt`
+    l.383 ← `_handle_execute_reply` l.190 ← spyder shell l.1320 ← `base_frontend_mixin._dispatch` l.138 ←
+    `bloquant.executer` l.404 ← `_relayer` l.395 ← `relais` l.360 ← qtconsole `client.call_handlers` l.46 ←
+    `jupyter_client threaded._handle_recv` l.152 ← `zmq_web._livrer` l.939 ← `bloquant` tache l.210 ← asyncio
+    `events._run` ← `bloquant f_` l.101 ← webloop `run_handle` l.453. Lecture : la webloop rentre (relais d'un message
+    zmq) pendant qu'une autre tâche est suspendue dans `wait` ; patch Pyodide pystate (item 1 bis c.) en place.
+    Porteur : à désigner par le Superviseur.
 
 ## Décisions à prendre par l'utilisateur
 

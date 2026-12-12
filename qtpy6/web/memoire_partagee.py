@@ -223,9 +223,30 @@ def installer() -> None:
         sys.modules[shared_memory.__name__] = shared_memory
         multiprocessing.shared_memory = shared_memory
     shared_memory.SharedMemory = SharedMemory
+    _anneau_du_son()
     if not hasattr(os, "mkfifo"):  # absent sous emscripten : AttributeError là où le code POSIX attend OSError
         os.mkfifo = _mkfifo
 
+
+def _anneau_du_son() -> None:
+    """Page : l'anneau de ``son_web`` (un ``SharedArrayBuffer``), envoyé à chaque Worker comme un segment ; le Worker y
+    écrit ce que mixe Pyxel, l'AudioWorklet de la page le joue ([CAD-4]). Page non isolée : rien, le jeu reste muet."""
+    try:
+        import js  # noqa: PLC0415
+    except ImportError:  # hors navigateur
+        return
+    if _dans_worker():
+        return
+    try:
+        from qtpy6.web import son_web  # noqa: PLC0415
+        sab = son_web.preparer_page()
+    except Exception as e:  # noqa: BLE001  le son ne doit jamais empêcher la page de démarrer
+        print("qtpy6 : anneau du son indisponible :", repr(e))
+        return
+    if sab is not None:
+        _moteur()
+        js.self.qtpy6_memoires.set(son_web.NOM, sab)
+        _SEGMENTS[son_web.NOM] = sab
 
 def _mkfifo(path, mode=0o666, *, dir_fd=None) -> None:
     """Pas de tube nommé dans le navigateur : l'échec qu'une plateforme sans FIFO rend, que l'appelant sait rattraper

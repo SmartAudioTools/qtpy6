@@ -163,3 +163,39 @@ def test_pyxel_d_origine_flip_deroule_la_boucle_d_emscripten(monkeypatch: pytest
     for _ in range(3):
         pyxel.flip()
     assert journal == ["run", "pause"] + ["grille", "image emscripten"] * 3
+
+
+def test_init_double_le_son_avant_celui_de_pyxel(monkeypatch: pytest.MonkeyPatch) -> None:
+    """[CAD-4] (SmartTeacher, W1527) : ``init`` web double l'``AudioContext`` du Worker (``son_web.doubler``) AVANT celui
+    de Pyxel, qui ouvre la sortie de SDL : sans cela, SDL ne trouve pas d'``AudioContext`` dans un Worker et le jeu
+    reste muet."""
+    from qtpy6.web import pyxel_web, son_web
+    pyxel, journal = _completer(monkeypatch, fork=True)
+    monkeypatch.setattr(pyxel_web, "_canvas", lambda largeur, hauteur: None)
+    monkeypatch.setattr(pyxel_web, "_cwd_du_jeu", lambda avant: None)
+    monkeypatch.setattr(son_web, "doubler", lambda: journal.append("son doublé"))
+    pyxel.init(160, 120)
+    assert journal == ["son doublé", "init"]
+
+
+def test_page_envoie_l_anneau_du_son_a_chaque_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """[CAD-4] : ``memoire_partagee.installer()`` côté page crée l'anneau de ``son_web`` et l'enregistre comme segment :
+    chaque Worker le reçoit (``enregistrer_worker``) ; dans un Worker, rien (c'est lui qui le reçoit)."""
+    import sys
+    import types
+
+    from qtpy6.web import memoire_partagee, son_web
+    memoires: dict = {}
+    page = types.ModuleType("js")
+    page.document = object()
+    page.self = _Faux(qtpy6_memoires=_Faux(set=memoires.__setitem__))
+    monkeypatch.setitem(sys.modules, "js", page)
+    monkeypatch.setattr(memoire_partagee, "_SEGMENTS", {})
+    monkeypatch.setattr(memoire_partagee, "_moteur", lambda: None)
+    monkeypatch.setattr(son_web, "preparer_page", lambda: "anneau")
+    memoire_partagee._anneau_du_son()
+    assert memoires == {son_web.NOM: "anneau"} and memoire_partagee._SEGMENTS == {son_web.NOM: "anneau"}
+    del page.document  # un Worker
+    monkeypatch.setattr(memoire_partagee, "_SEGMENTS", {})
+    memoire_partagee._anneau_du_son()
+    assert memoire_partagee._SEGMENTS == {}
