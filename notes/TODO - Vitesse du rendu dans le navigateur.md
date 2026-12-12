@@ -13,13 +13,18 @@ qui a prouvé un gain, puis « reprendre les tests demain sur une machine moins 
 
 ## Reste à faire
 
-3. **Remesurer machine au repos.** Le 10/11, la charge était de 28 à 35 sur 20 cœurs, et seul un gain du simple au
-   double se serait vu. Les deux dist d'essai sont gardés :
-   - `outils_wasm/pyside6/build/dist-simd` : SIMD ;
-   - `outils_wasm/pyside6/build/dist-rapide` : -O3, sans motif de pile ni durcissement libc++.
-   Les comparer à `build/dist-defilement` en alternance, avec
-   `SmartTeacher_essais/profil_tableau/lecteur.sh` et `comparer.sh` (variable `VERSIONS="a:dist-x b:dist-y"`). Le
-   SIMD est sans doute inutile, vérifié dans les sources : sur wasm32, Qt n'emploie pas ses chemins SSE2.
+3. **SIMD et -O3 : remesurés, SANS GAIN, abandonnés** (12/12/2026, W1525 de SmartTeacher, [CAD-2]). Trois tours
+   alternés, `SmartTeacher_essais/equipe/w1525/point3_web.sh 3`, défilement rapide de 60 images, période médiane en
+   ms (charge de 39 à 58, la machine n'est jamais au repos) :
+
+   | Sujet | servi | defilement | simd | rapide |
+   |---|---|---|---|---|
+   | essais_types | 20,6 | 23,7 | 25,4 | 23,2 |
+   | bac_nsi_2026_j1 | 18,9 | 24,3 | 17,5 | 35,0 |
+   | python_tp | 90,4 | 46,3 | 63,5 | 83,3 |
+
+   Aucune variante n'est meilleure sur les trois sujets ; d'un tour à l'autre, une même variante varie du simple au
+   double. `dist-simd` et `dist-rapide` sont gardés pour une mesure machine au repos, si elle a lieu un jour.
 4. **Envoyer seulement la zone changée : essayé, SANS GAIN, abandonné** (12/12/2026, W1525 de SmartTeacher, [CAD-2]).
    La rustine (`putImageData` de la seule zone sale, `SmartTeacher_essais/w1525/point4/qtbase-wasm-zone-changee.patch`,
    jamais posée dans `wasm/patches/`) a été construite à part : `build/dist-zone`, avec son témoin de même base
