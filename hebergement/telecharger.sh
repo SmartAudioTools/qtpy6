@@ -23,7 +23,7 @@ cd "$(dirname "$0")/.."
 CLE=$( [ "$LIAISON" = pyqt6 ] && echo pyodide_qt || echo pyodide_pyside6 )
 eval "$(python3 -c "import json; a = json.load(open('qtpy6/web/versions.json'))['$CLE']; print('URL=' + a['archive']); print('SHA256=' + a['sha256'])")"
 ZIP="${1:-hebergement/${URL##*/}}"
-[ -f "$ZIP" ] || curl -fL -o "$ZIP" "$URL"
+[ -f "$ZIP" ] || curl -fL --retry 5 --retry-all-errors --retry-delay 10 -o "$ZIP" "$URL"
 echo "$SHA256  $ZIP" | sha256sum -c -
 rm -rf exemple/pyodide-qt
 unzip -q "$ZIP" -d exemple  # le zip contient le dossier pyodide-qt/
@@ -39,7 +39,7 @@ import json
 for r in json.load(open('qtpy6/web/versions.json'))['$CLE'].get('roues', {}).values():
     print(r['url'], r['sha256'])" | while read -r RURL RSHA; do
   F="exemple/pyodide-qt/${RURL##*/}"
-  curl -fL -o "$F" "$RURL"
+  curl -fL --retry 5 --retry-all-errors --retry-delay 10 -o "$F" "$RURL"
   echo "$RSHA  $F" | sha256sum -c -
 done
 brotli -q 11 -f exemple/pyodide-qt/pyodide.asm.wasm &  # en parallèle (une minute et demie pour le moteur)
