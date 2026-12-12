@@ -1,0 +1,52 @@
+diff --color -ru a/src/plugins/platforms/wasm/qwasmintegration.cpp b/src/plugins/platforms/wasm/qwasmintegration.cpp
+--- a/src/plugins/platforms/wasm/qwasmintegration.cpp	2026-12-11 14:05:30.457489152 +0100
++++ b/src/plugins/platforms/wasm/qwasmintegration.cpp	2026-12-11 14:05:35.689409716 +0100
+@@ -298,6 +298,11 @@
+     if (flags.testFlag(Qt::Dialog) || flags.testFlag(Qt::Popup))
+         return Qt::WindowNoState;
+ 
++    // A top-level window covers the page, maximized and frameless (QWasmWindow::hasBorder): full screen is the
++    // browser's, granted only on a user gesture, so isFullScreen() must not claim it by default.
++    if ((flags & Qt::WindowType_Mask) == Qt::Window)
++        return Qt::WindowMaximized;
++
+     return QPlatformIntegration::defaultWindowState(flags);
+ }
+ 
+diff --color -ru a/src/plugins/platforms/wasm/qwasmwindow.cpp b/src/plugins/platforms/wasm/qwasmwindow.cpp
+--- a/src/plugins/platforms/wasm/qwasmwindow.cpp	2026-12-11 14:05:30.476161785 +0100
++++ b/src/plugins/platforms/wasm/qwasmwindow.cpp	2026-12-11 14:05:42.313309236 +0100
+@@ -626,6 +626,12 @@
+ 
+     const bool isFullscreen = m_state.testFlag(Qt::WindowFullScreen);
+     const bool isMaximized = m_state.testFlag(Qt::WindowMaximized);
++    // The frame follows the state (hasBorder): synced BEFORE frameMargins() is read for the new geometry.
++    dom::syncCSSClassWith(m_decoratedWindow, "has-border", hasBorder());
++    dom::syncCSSClassWith(m_decoratedWindow, "has-shadow", hasShadow());
++    dom::syncCSSClassWith(m_decoratedWindow, "has-title", hasTitleBar());
++    dom::syncCSSClassWith(m_decoratedWindow, "maximized", isMaximized);
++
+     if (isFullscreen)
+         newGeom = platformScreen()->geometry();
+     else if (isMaximized)
+@@ -633,9 +639,6 @@
+     else
+         newGeom = normalGeometry();
+ 
+-    dom::syncCSSClassWith(m_decoratedWindow, "has-border", hasBorder());
+-    dom::syncCSSClassWith(m_decoratedWindow, "maximized", isMaximized);
+-
+     m_nonClientArea->titleBar()->setRestoreVisible(isMaximized);
+     m_nonClientArea->titleBar()->setMaximizeVisible(hasMaximizeButton());
+ 
+@@ -1038,7 +1041,9 @@
+ 
+ bool QWasmWindow::hasBorder() const
+ {
+-    return hasFrame() && !m_state.testFlag(Qt::WindowFullScreen) && !m_flags.testFlag(Qt::SubWindow)
++    // A maximized window covers the page: no frame, as in full screen (restored by showNormal()).
++    return hasFrame() && !m_state.testFlag(Qt::WindowFullScreen) && !m_state.testFlag(Qt::WindowMaximized)
++            && !m_flags.testFlag(Qt::SubWindow)
+             && !windowIsPopupType(m_flags) && !parent();
+ }
+ 

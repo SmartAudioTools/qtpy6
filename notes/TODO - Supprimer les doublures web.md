@@ -40,6 +40,18 @@ observables, mesurés, et de les lister.
   `isFullScreen()` vrai alors que le navigateur ne l'est pas ; seule la fenêtre principale est rattrapée (par son
   filtre). Piste : doubler aussi `setVisible` (appel Python par affichage de widget, à mesurer contre W577), ou
   corriger l'état par défaut dans Qt-WASM (`QWasmIntegration::defaultWindowState`, nom non vérifié dans les sources). Mesure : `essais/pile_fenetres`.
+  Corrigé dans Qt-WASM par `wasm/patches/qtbase-wasm-maximisee-sans-cadre.patch` (W1544 puis W1525 de SmartTeacher,
+  12/12/2026, [CAD-1]) : une `Qt.Window` de premier plan est maximisée par défaut, `isFullScreen()` faux, même
+  montrée par le C++. Essai `essais/plein_ecran_qt/page.py` dans Firefox : servi, « plein écran menteur par_cpp » ;
+  avec le patch, ce défaut a disparu. Les deux moitiés du patch sont nécessaires : sans `qwasmwindow.cpp`, la fenêtre
+  maximisée garde un cadre périmé (992x784 au lieu de 1000x814). Le patch ne sert qu'après reconstruction et
+  publication du dist ; la doublure `_plein_ecran` sera à réduire ensuite.
+- [ ] **Fenêtre normale sans cadre dans le navigateur** (W1525 de SmartTeacher, 12/12/2026, [CAD-1]) : une
+  `QMainWindow` de premier plan montrée par `setVisible(True)`, ou rendue normale par `showNormal()`, a
+  `frameGeometry() == geometry()` (400x300, aucun cadre), alors que `hasBorder()` de Qt-WASM est vrai pour elle. Une
+  fenêtre `Qt.Tool` a son cadre. Défaut présent dans le servi comme avec le patch ci-dessus : écart « setVisible sans
+  cadre par_visible » de `essais/plein_ecran_qt/page.py`. Piste : le cadre de QWidget (`fstrut`) est lu avant
+  que la classe CSS `has-border` soit posée sur l'élément.
 - [ ] **Session de l'onglet (`_session_de_l_onglet`, W1284, 08/12/2026) : deux cas non mesurés.** Onglet fermé puis
   restauré (Ctrl+Maj+T, le navigateur rend son sessionStorage, donc `isSessionRestored()` vrai et le dossier
   d'exécution revenu) : non simulable en sans-tête, non mesuré. Natif sous KDE Wayland réel : non mesuré depuis le bac
