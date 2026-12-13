@@ -44,8 +44,20 @@ observables, mesurés, et de les lister.
   12/12/2026, [CAD-1]) : une `Qt.Window` de premier plan est maximisée par défaut, `isFullScreen()` faux, même
   montrée par le C++. Essai `essais/plein_ecran_qt/page.py` dans Firefox : servi, « plein écran menteur par_cpp » ;
   avec le patch, ce défaut a disparu. Les deux moitiés du patch sont nécessaires : sans `qwasmwindow.cpp`, la fenêtre
-  maximisée garde un cadre périmé (992x784 au lieu de 1000x814). Le patch ne sert qu'après reconstruction et
-  publication du dist ; la doublure `_plein_ecran` sera à réduire ensuite.
+  maximisée garde un cadre périmé (992x784 au lieu de 1000x814). Le patch ne sert qu'après publication du dist
+  (item suivant) ; la doublure `_plein_ecran` sera à réduire ensuite.
+- [ ] **Publier le Qt-WASM patché (Pyodide-PySide6 0.29.3.11)** (W1525 de SmartTeacher, 12/12/2026, [CAD-1] ; décision
+  du professeur le 11/12/2026 à 13:34, W1503, « Ordre recommandé » : plein écran d'abord). Reportée après le
+  déploiement d'urgence du 12/12 au soir (Superviseur, 20:20 : pas de Qt changé sans essai en ligne ce soir-là).
+  Fait : `dynamique/dist` reconstruit avec f96de9c (`construire.sh qt dynamique`, code 0, empreinte
+  `(cd dist && sha256sum * | sha256sum | cut -c1-16)` = `d6b305a27bd77bbb`) ; `essais/plein_ecran_qt/page.py` dans
+  Firefox sur ce dist : plus de « menteur », seul reste « setVisible sans cadre » (item suivant). Paquet (`construire.sh paquet`, 12/12 20:52) : `/DATA/Python/outils_wasm/pyside6/pyodide-pyside6-0.29.3.11.zip`, 26 586 365 octets, sha256
+  `176cff24347f74491f31f8d55d314f6166ccd6466af61aa523ab22a1f7131c6b` ; le nom 0.29.3.10 était écrit en dur dans
+  `wasm/construire.sh` (la copie locale du zip publié a été écrasée, puis renommée en .11) : passé à .11, non commité.
+  Reste, dans l'ordre : 1. le professeur crée la release GitHub `pyodide-pyside6-0.29.3.11` de qtpy6 avec ce zip ;
+  2. `qtpy6/web/versions.json`, `pyodide_pyside6` : `archive` et `sha256`, commit ; 3. recopier `dynamique/dist` dans
+  `SmartTeacher/QCM/web/pyqt6/pyodide-qt/` ; 4. déploiement par la file de SmartTeacher, puis essai en ligne d'une
+  page de TP (pas de fenêtre « plein écran » fausse, défilement inchangé).
 - [ ] **Fenêtre normale sans cadre dans le navigateur** (W1525 de SmartTeacher, 12/12/2026, [CAD-1]) : une
   `QMainWindow` de premier plan montrée par `setVisible(True)`, ou rendue normale par `showNormal()`, a
   `frameGeometry() == geometry()` (400x300, aucun cadre), alors que `hasBorder()` de Qt-WASM est vrai pour elle. Une
