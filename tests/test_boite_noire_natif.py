@@ -3,7 +3,7 @@
 (SmartTeacher, [DAP-33], W1284)."""
 
 from qtpy6.QtCore import QSettings, qInfo
-from qtpy6.web import boite_noire
+from qtpy6 import boite_noire
 
 
 def test_la_boite_precedente_est_absente_en_natif(app, tmp_path, monkeypatch):

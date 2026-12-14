@@ -146,7 +146,7 @@ def application(polices: str | os.PathLike[str] | None = None, defaut: QFont | t
             _plein_ecran(app)
             _etat_de_la_page(app)
             _session_de_l_onglet()
-            from . import boite_noire  # noqa: PLC0415
+            from qtpy6 import boite_noire  # noqa: PLC0415
 
             boite_noire.demarrer(app)  # le battement de la boucle de Qt dans la boîte noire de la page
             _titre_de_la_page(app)
@@ -166,7 +166,7 @@ def application(polices: str | os.PathLike[str] | None = None, defaut: QFont | t
             raise ValueError("application(lecteurs=…) : les caches des lecteurs vont dans le dossier persistant")
         _lecteurs(app, persistant, lecteurs)
     if neuve and navigateur():
-        from . import boite_noire  # noqa: PLC0415
+        from qtpy6 import boite_noire  # noqa: PLC0415
 
         boite_noire.poser_precedente(app)  # la visite précédente, dans QSettings, une fois son dossier en place (_maison)
     return QApplication.instance()
@@ -773,7 +773,7 @@ def _suivre_le_texte_de_qt():
     from qtpy6.QtCore import QCoreApplication, Qt, QTimer  # noqa: PLC0415
     from qtpy6.QtGui import QGuiApplication, QInputMethodQueryEvent  # noqa: PLC0415
 
-    from . import boite_noire  # noqa: PLC0415
+    from qtpy6 import boite_noire  # noqa: PLC0415
 
     champ = js.Function.new(_SUIVRE_LE_TEXTE_DE_QT)()
     Q = Qt.InputMethodQuery

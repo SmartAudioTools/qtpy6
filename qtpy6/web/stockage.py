@@ -53,7 +53,7 @@ def ecrire(cle, texte):
 def _noter_refus(cle: str, texte: str, erreur: BaseException) -> None:
     import js  # noqa: PLC0415
 
-    from . import boite_noire  # noqa: PLC0415
+    from qtpy6 import boite_noire  # noqa: PLC0415
 
     try:
         n = js.localStorage.length
@@ -174,7 +174,7 @@ async def lire_durable(cle: str) -> str | None:
 
 
 def _noter_durable(cle: str, texte: str, erreur) -> None:
-    from . import boite_noire  # noqa: PLC0415
+    from qtpy6 import boite_noire  # noqa: PLC0415
 
     try:
         boite_noire.noter(f"{SIGNE_DE_REFUS} (IndexedDB) pour « {cle[:120]} » ({len(texte)} caractères) : {erreur}")
@@ -727,7 +727,7 @@ def _ecrire_fichier(magasin: str, cle: str, texte: str, sur_disque: bool = False
     except (OSError, ValueError) as erreur:  # UnicodeEncodeError est une ValueError
         try:
             temporaire.unlink(missing_ok=True)
-            from . import boite_noire  # noqa: PLC0415
+            from qtpy6 import boite_noire  # noqa: PLC0415
 
             boite_noire.noter(f"{SIGNE_DE_REFUS} (bureau, {magasin}) pour « {cle[:120]} » ({len(texte)} caractères) : {erreur}")
         except Exception:  # noqa: BLE001, S110 - noter ne doit jamais changer ce que rend l'écriture

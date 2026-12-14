@@ -2,9 +2,14 @@
 
 ## Non publié
 
+- La boîte noire existe aussi sur un bureau : `qtpy6.boite_noire.ouvrir(app)` (le lanceur l'appelle, `application()` ne
+  l'ouvre pas d'office) note messages de Qt et exceptions non rattrapées dans un fichier par visite
+  (`AppDataLocation/boite_noire`, QLockFile) ; la visite suivante la pose dans la même clé QSettings, au format de la
+  page (« page tuée sans être quittée » si le processus est mort sans quitter). Le module passe de `qtpy6.web.boite_noire`
+  à `qtpy6.boite_noire`, puisqu'il sert aux deux (SmartTeacher [L-57], W1596, 14/12/2026).
 - Dans le navigateur, le titre de l'onglet suit celui de la fenêtre active (`windowTitle`, fenêtres et dialogues), et
   la boîte noire du lancement précédent se lit par `QSettings().value("qtpy6/boite_noire_precedente")`
-  (`qtpy6.web.boite_noire.CLE` ; None en natif ou sans boîte précédente). L'application écrit dans la boîte par
+  (`qtpy6.boite_noire.CLE` ; None sans boîte précédente). L'application écrit dans la boîte par
   `qInfo`/`qWarning` (stderr, déjà noté par la page) : elle n'a plus à importer `js` pour l'un ni pour l'autre
   (SmartTeacher, W1284, 08/12/2026).
 - Dans le navigateur, la fenêtre principale déjà dans la page garde son état quand qtpy6 la reconnaît : passée en plein

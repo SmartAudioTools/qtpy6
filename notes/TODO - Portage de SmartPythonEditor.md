@@ -426,7 +426,7 @@ Du plus bloquant au moins bloquant. « Niveau » : mesuré / lu dans les sources
 16 bis. **Trois tests de `tests/test_web.py` échouent depuis 82f2793** (boîte noire démarrée par `application()`),
     relevé par W553 le 12/11 : `test_application_persistant_dans_le_navigateur`, `test_police_fixe_dans_le_navigateur`,
     `test_coller_passe_par_qt`. Même message dans le sous-processus `en_navigateur` : `AttributeError:
-    'types.SimpleNamespace' object has no attribute 'window'`, levé par `qtpy6/web/boite_noire.py:24` (`_boite` :
+    'types.SimpleNamespace' object has no attribute 'window'`, levé par `qtpy6/web/boite_noire.py:24` (devenu `qtpy6/boite_noire.py`, 14/12/2026) (`_boite` :
     `getattr(js.window, "qtpy6BoiteNoire", None)`), appelé par `demarrer()` (l. 31) depuis `application()`
     (`qtpy6/web/__init__.py:95`). Le faux `js` des tests n'a pas de `window`. Sans propriétaire au tableau de bord.
     Niveau : mesuré (pytest, 14:15).

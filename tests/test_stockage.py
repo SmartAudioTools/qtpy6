@@ -124,7 +124,7 @@ class _Promesse:
 def test_ecrire_durable_n_appelle_apres_que_sur_une_ecriture_relue_identique(pyodide, monkeypatch):
     """``ecrire_durable`` ([L-76] SmartTeacher) : ``apres`` n'est appelé que quand IndexedDB a validé l'écriture et la
     rend identique ; un refus va à la boîte noire, sans ``apres`` ; IndexedDB absent : False tout de suite."""
-    from qtpy6.web import boite_noire
+    from qtpy6 import boite_noire
 
     promesses, notes, appeles = [], [], []
     magasin = types.SimpleNamespace(ecrire=lambda cle, texte: promesses.append(_Promesse()) or promesses[-1])
