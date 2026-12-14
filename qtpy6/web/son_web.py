@@ -176,10 +176,11 @@ def preparer_page() -> Any:
     """Page : l'anneau (un ``SharedArrayBuffer``), et l'attente d'un Worker qui joue. ``None`` si la page n'est pas
     isolée (sans ``SharedArrayBuffer``, pas de son ; le jeu tourne muet comme avant)."""
     import js  # noqa: PLC0415
-    from pyodide.code import run_js  # noqa: PLC0415
 
     if not hasattr(js, "SharedArrayBuffer") or not getattr(js.self, "crossOriginIsolated", False):
         return None
+    from pyodide.code import run_js  # noqa: PLC0415  seulement s'il y a un anneau à faire
+
     return run_js(_PAGE)(_PROCESSEUR).sab
 
 

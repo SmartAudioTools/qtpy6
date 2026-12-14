@@ -1751,6 +1751,8 @@ SIMULATION = """
         # qu'un plafond : on attend l'effet, pas une durée d'horloge, qu'une machine chargée dépasse
         fin = time.monotonic() + ms / 1000
         _vivre(lambda: time.monotonic() >= fin or (jusqua is not None and jusqua()))
+        if jusqua is not None and not jusqua():
+            print(f"effet non venu en {ms / 1000:g} s")
 
     def principal(f):  # le script principal, lancé par runPythonAsync : la page vit jusqu'à ce qu'il rende
         retour = []
@@ -1840,8 +1842,6 @@ def test_slot_a_qevent_sur_place():
 def test_animation_par_image_survit_au_slot_reporte():
     # Lancée hors entrée promettante, le « Running » de start() atteint _etat après la pause intérieure : l'animation doit
     # quand même aller au bout (la descente vers une question de SmartTeacher restait figée à 0).
-        if jusqua is not None and not jusqua():
-            print(f"effet non venu en {ms / 1000:g} s")
     sortie = simule("""
         from qtpy6.QtCore import QPropertyAnimation
         from qtpy6.QtWidgets import QScrollBar
