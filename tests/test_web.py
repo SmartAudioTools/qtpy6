@@ -238,6 +238,32 @@ def test_fenetre_secondaire_suit_l_intention_de_l_application():
         "d'office WindowMaximized True []"]
 
 
+def test_fenetre_detruite_ne_reste_pas_dans_la_page():
+    """SmartTeacher [L-124] (journaux d'élèves des 11/12 et 16/12/2026) : le lecteur, fenêtre de premier plan qui occupait
+    la page, est détruit au retour à l'accueil (``deleteLater``) pendant que l'application garde sa référence Python ;
+    ``showMaximized`` de l'accueil puis la sortie du plein écran par le navigateur parcouraient les fenêtres de la page et
+    levaient « Internal C++ object (…) already deleted ». Une fenêtre détruite quitte la page."""
+    sortie = en_navigateur(textwrap.dedent(_PAGE_VIVANTE) + textwrap.dedent(_PLEIN_ECRAN) + textwrap.dedent("""
+        f.show(); etat("accueil")
+        f.showFullScreen(); etat("accueil plein")
+        from qtpy6.QtCore import QCoreApplication
+        g = QMainWindow(); g.showFullScreen(); etat("lecteur")
+        g.deleteLater(); QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
+        try:  # g garde son enveloppe Python, son objet C++ est détruit
+            g.isVisible()
+        except RuntimeError as e:
+            print("détruite", "already deleted" in str(e))
+        f.showMaximized(); etat("accueil maximisée")
+        f.showFullScreen(); etat("accueil replein")
+        page.fullscreenElement = None; evenement("fullscreenchange"); etat("échap")
+    """))
+    assert sortie.splitlines()[-4:] == [
+        "détruite True",
+        "accueil maximisée WindowMaximized True ['WindowMaximized'] ['sortir', 'unlock']",
+        "accueil replein WindowFullScreen True ['WindowFullScreen'] ['entrer', 'lock']",
+        "échap WindowMaximized True ['WindowMaximized'] ['unlock']"]
+
+
 def test_dialogue_menu_et_outil_restent_a_leur_taille():
     """Le plein écran d'office de Qt-WASM ne devient « couvrir la page » que pour une fenêtre de premier plan
     (``Qt.Window``) : un dialogue non modal montré par ``show()``, un menu, une fenêtre ``Qt.Tool`` restent à leur

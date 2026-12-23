@@ -356,6 +356,10 @@ def _plein_ecran(app):
     def clavier():
         return getattr(js.navigator, "keyboard", None)  # Chrome et Edge seuls
 
+    def oublier(fenetre):
+        pages.discard(fenetre)
+        demandeuses.discard(fenetre)
+
     def occuper(fenetre):
         """La fenêtre occupe la page : sans cadre, suivie par le filtre. Faux pour un widget qui n'est pas une fenêtre."""
         if fenetre in pages:
@@ -363,6 +367,9 @@ def _plein_ecran(app):
         if not fenetre.isWindow():
             return False
         pages.add(fenetre)
+        # une fenêtre détruite dont l'application garde l'enveloppe Python quitte la page : la parcourir lèverait
+        # « already deleted » (SmartTeacher [L-124], lecteur détruit au retour à l'accueil, 11/12 et 16/12/2026)
+        fenetre.destroyed.connect(lambda _=None, f=weakref.ref(fenetre): oublier(f()))
         fenetre.installEventFilter(filtre)
         if not fenetre.windowFlags() & sans_cadre:
             fenetre.setWindowFlag(sans_cadre, True)  # cache la fenêtre si elle était montrée : remontrée par l'appelant
