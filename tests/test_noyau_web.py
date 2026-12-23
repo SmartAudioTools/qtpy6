@@ -766,3 +766,29 @@ def test_run_en_file_compte_son_delai_du_vrai_lancement(faux_js, monkeypatch):
     asyncio.set_event_loop(None)
     boucle.close()
     assert vus == [[], [60000]], "le délai d'un run en file a couru avant son lancement"
+
+
+def test_boite_noire_note_lancement_et_fin_des_programmes(faux_js, monkeypatch, tmp_path):
+    """[L-79] : une page tuée sans être quittée juste après « Corriger » ; sa boîte noire doit dire quel programme
+    tournait encore à sa mort : chaque lancement et chaque fin (code, ou tué) y laissent une ligne."""
+    from qtpy6 import boite_noire
+
+    notes = []
+    monkeypatch.setattr(boite_noire, "noter", notes.append)
+    boucle = asyncio.new_event_loop()  # _mourir y détruit le récepteur après coup, comme dans la page
+    asyncio.set_event_loop(boucle)
+    p = travailleur.ProcessusWeb()
+    p.setWorkingDirectory(str(tmp_path))
+    p.start(sys.executable, ["-m", "json.tool"])
+    pid = p.processId()
+    assert notes == [f"programme {pid} lancé : -m json.tool"]
+    evenement = types.SimpleNamespace(data=types.SimpleNamespace(to_py=lambda: {"fin": 3}))
+    p._recevoir(evenement)
+    assert notes[-1] == f"programme {pid} fini : code 3"
+    q = travailleur.ProcessusWeb()
+    q.start(sys.executable, ["-m", "json.tool"])
+    pid = q.processId()
+    q.kill()
+    assert notes[-1] == f"programme {pid} tué"
+    asyncio.set_event_loop(None)
+    boucle.close()

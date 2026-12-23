@@ -108,6 +108,14 @@ def prechauffer(modules=()):
     _RESERVE[0].postMessage(_objet({"prechauffer": {"indexURL": indexURL, "roues": urls}}))
 
 
+def _noter(texte: str) -> None:
+    """Une ligne dans la boîte noire de la page : lancement et fin de chaque programme, pour qu'une page tuée sans être
+    quittée dise lequel tournait encore à sa mort ([L-79])."""
+    from qtpy6 import boite_noire  # noqa: PLC0415
+
+    boite_noire.noter(texte)
+
+
 def _detruire(recepteurs: list) -> None:
     """Le proxy d'un récepteur qui ne servira plus, détruit (un PyProxy n'est jamais libéré seul : il garderait son
     ``ProcessusWeb``, tampons compris, dans le tas WebAssembly de la page à chaque programme lancé, [L-79] W1487)."""
@@ -368,6 +376,7 @@ class ProcessusWeb(QObject):
         en_file, self._en_file = self._en_file, []
         for message in en_file:
             self._poster(message)
+        _noter(f"programme {self._pid} lancé : {' '.join(lancement['argv'])[-120:]}")
         self.started.emit()
 
     def _poster(self, message: dict) -> None:
@@ -451,9 +460,10 @@ class ProcessusWeb(QObject):
         """Vrai dès que le Worker est lancé (``state()`` Running dès ``start``) : rien à attendre ; faux sans processus."""
         return self.worker is not None
 
-    def _mourir(self) -> None:
+    def _mourir(self, fin: str = "tué") -> None:
         from . import memoire_partagee  # noqa: PLC0415
 
+        _noter(f"programme {getattr(self, '_pid', 0)} {fin}")
         self.worker.terminate()
         self.worker.onmessage = None
         memoire_partagee.oublier_worker(self.worker)
@@ -480,7 +490,7 @@ class ProcessusWeb(QObject):
             if m.get(canal):  # le décodeur au fil de l'eau rend "" sur un caractère coupé
                 self._arrive(canal, m[canal])
         if "fin" in m:
-            self._mourir()
+            self._mourir(f"fini : code {m['fin']}")
             self._code_sortie = m["fin"]
             self.finished.emit(m["fin"], self.ExitStatus.NormalExit)
         elif "erreur" in m:  # Pyodide injoignable, JSPI absent : le processus n'a pas pu naître
