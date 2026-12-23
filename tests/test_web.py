@@ -2757,10 +2757,11 @@ def test_tache_asyncio_peut_suspendre_pendant_une_autre_attente():
         bloquant._pyodide_peut, bloquant._suspendus = peut, suspendus
 
 
-def molette_rafale(source: Path = SW.parent / "qtpy6web.js") -> dict[str, float]:
+def molette_rafale(source: Path = SW.parent / "qtpy6web.js") -> dict:
     """``molette`` de qtpy6web.js (extraite du fichier) sur un conteneur dont la cible est dans une ombre, comme le canevas
-    de Qt ; 30 wheel de 3 px envoyés dans la même tâche (la molette haute résolution de Firefox sous Wayland) : combien en
-    reçoit la cible, et leur somme, deux images plus tard."""
+    de Qt. Un cran isolé (3 px) : la cible l'a-t-elle reçu avant que ``dispatchEvent`` ne rende la main ? Puis une rafale de
+    300 ms, 3 wheel de 3 px toutes les 4 ms (≈ 750/s, la molette haute résolution de Firefox sous Wayland en livrait 658) :
+    combien la cible en reçoit par image (``document.timeline.currentTime``), et leur somme."""
     import re
 
     from selenium import webdriver
@@ -2776,11 +2777,30 @@ const fin = arguments[arguments.length - 1];
 const conteneur = document.body.appendChild(document.createElement("div"));
 const cible = conteneur.attachShadow({ mode: "open" }).appendChild(document.createElement("canvas"));
 molette(conteneur);
-const recu = { n: 0, somme: 0 };
-cible.addEventListener("wheel", e => { recu.n++; recu.somme += e.deltaY; });
-for (let i = 0; i < 30; i++)
-  cible.dispatchEvent(new WheelEvent("wheel", { deltaY: 3, deltaMode: 0, bubbles: true, composed: true, cancelable: true }));
-requestAnimationFrame(() => requestAnimationFrame(() => fin(recu)));
+const recus = [];
+cible.addEventListener("wheel", e => recus.push([document.timeline.currentTime, e.deltaY]));
+const rouler = () => cible.dispatchEvent(new WheelEvent("wheel", { deltaY: 3, deltaMode: 0, bubbles: true, composed: true,
+                                                                   cancelable: true }));
+const deux_images = suite => requestAnimationFrame(() => requestAnimationFrame(suite));
+deux_images(() => {
+  rouler();
+  const isole_aussitot = recus.length === 1;
+  deux_images(() => {
+    const isole = recus.splice(0);
+    const t0 = performance.now(), envoi = setInterval(() => {
+      for (let i = 0; i < 3; i++) rouler();
+      if (performance.now() - t0 > 300) { clearInterval(envoi); deux_images(() => deux_images(() => {
+        const par_image = {};
+        for (const [t] of recus) par_image[t] = (par_image[t] ?? 0) + 1;
+        fin({ isole_aussitot, isole_somme: isole.reduce((s, [, d]) => s + d, 0),
+              rafale_par_image_max: Math.max(...Object.values(par_image)), rafale_rejeux: recus.length,
+              rafale_somme: recus.reduce((s, [, d]) => s + d, 0), rafale_envois: envoyes });
+      })); }
+      envoyes += 3;
+    }, 4);
+    let envoyes = 0;
+  });
+});
 """)
     finally:
         navigateur.quit()
@@ -2789,9 +2809,13 @@ requestAnimationFrame(() => requestAnimationFrame(() => fin(recu)));
 @pytest.mark.skipif(not FIREFOX, reason="Firefox et geckodriver requis")
 def test_molette_un_roulement_par_image():
     """Des centaines de petits wheel par seconde (Firefox sous Wayland) : Qt n'en reçoit qu'un par image, leur somme. Un par
-    wheel saturait le thread de la page, file de 4,8 s, retard et inertie (SmartTeacher W525, 10/11/2026)."""
-    recu = molette_rafale()
-    assert recu == {"n": 1, "somme": 180}, recu
+    wheel saturait le thread de la page, file de 4,8 s, retard et inertie (SmartTeacher W525, 10/11/2026). Un cran isolé,
+    lui, passe aussitôt : remis à l'image suivante, Qt ne le peignait qu'à celle d'après, une image de retard de plus qu'un
+    défilement du navigateur (SmartTeacher [N-1], W1705, 23/12/2026)."""
+    r = molette_rafale()
+    assert r["isole_aussitot"] and r["isole_somme"] == 6, r
+    assert r["rafale_par_image_max"] == 1 and r["rafale_somme"] == 6 * r["rafale_envois"], r
+    assert r["rafale_rejeux"] < r["rafale_envois"] / 5, r
 
 
 def test_sonde_blink_abandonne_une_page_gelee(monkeypatch):

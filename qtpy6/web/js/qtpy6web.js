@@ -395,18 +395,29 @@ function compter(tailles, jumeaux, signaler, vitaux = [], perdre = () => {}) {
 // Un roulement par image, pas un par événement : Firefox sous Wayland livre la molette haute résolution en centaines de
 // petits wheel par seconde (658/s mesurés), Qt défilait et déplaçait son backing store pour chacun, le thread de la page
 // saturait et la file atteignait 4,8 s — retard puis inertie après la molette lâchée (SmartTeacher W525, 10/11/2026,
-// profil Gecko du professeur). Les deltas s'additionnent jusqu'à l'image suivante (requestAnimationFrame), rejoués en un
-// seul événement ; un changement de cible ou de touches rejoue d'abord le cumul en cours.
+// profil Gecko du professeur). Au plus un rejeu par image : le premier roulement après une image sans rejeu passe aussitôt,
+// ceux qui le suivent avant l'image suivante (requestAnimationFrame) s'additionnent et sont rejoués en un seul événement à
+// cette image, et ainsi de suite tant qu'il en vient ; un changement de cible ou de touches rejoue d'abord le cumul en
+// cours. Un cran isolé remis lui aussi à l'image suivante, Qt ne le peignait qu'à celle d'après : deux images de retard au
+// moins, une de plus qu'un défilement du navigateur (SmartTeacher [N-1], W1705, 23/12/2026).
 function molette(conteneur) {
   const rejoues = new WeakSet();
-  let cumul = null;
+  let cumul = null, occupe = false;  // occupe : un rejeu a eu lieu depuis la dernière image
+  const envoyer = (cible, init) => {
+    const copie = new WheelEvent("wheel", init);
+    rejoues.add(copie);
+    cible.dispatchEvent(copie);
+  };
   const rejouer = () => {
     if (!cumul) return;
     const { cible, init } = cumul;
     cumul = null;
-    const copie = new WheelEvent("wheel", init);
-    rejoues.add(copie);
-    cible.dispatchEvent(copie);
+    envoyer(cible, init);
+  };
+  const image = () => {
+    occupe = cumul !== null;
+    rejouer();
+    if (occupe) requestAnimationFrame(image);
   };
   addEventListener("wheel", e => {
     if (rejoues.has(e) || e.deltaMode === WheelEvent.DOM_DELTA_PAGE || !e.composedPath().includes(conteneur)) return;
@@ -419,11 +430,15 @@ function molette(conteneur) {
     e.stopImmediatePropagation(); e.preventDefault();
     if (cumul && (cumul.cible !== cible || cumul.touches !== touches)) rejouer();
     const deja = cumul?.init ?? { deltaX: 0, deltaY: 0 };
-    if (!cumul) requestAnimationFrame(rejouer);
-    cumul = { cible, touches, init: { deltaX: deja.deltaX + e.deltaX * k, deltaY: deja.deltaY + e.deltaY * k,
+    const init = { deltaX: deja.deltaX + e.deltaX * k, deltaY: deja.deltaY + e.deltaY * k,
       deltaMode: WheelEvent.DOM_DELTA_PIXEL, clientX: e.clientX, clientY: e.clientY, screenX: e.screenX, screenY: e.screenY,
       buttons: e.buttons, ctrlKey: e.ctrlKey, shiftKey: e.shiftKey, altKey: e.altKey, metaKey: e.metaKey, bubbles: true,
-      composed: true, cancelable: true } };
+      composed: true, cancelable: true };
+    if (!occupe) {
+      occupe = true;
+      requestAnimationFrame(image);
+      envoyer(cible, init);
+    } else cumul = { cible, touches, init };
   }, { capture: true, passive: false });
 }
 
