@@ -23,6 +23,7 @@ Object.assign(globalThis, {
 Object.defineProperty(globalThis, "navigator", { value: { userAgent: "node", maxTouchPoints: 0 }, configurable: true });
 const m = await import(chemin);
 let mesure;
+const avant = cause ? m.rechargerait(cause, marque) : undefined;  // la garde consultée sans rien marquer
 if (cause && m.recharger_une_fois(cause, marque)) mesure = { issue: "rechargée", par: cause };
 else mesure = await Promise.race([
   m.preparer({}, { indexURL: dossier, boucles: false }).then(() => ({ issue: "prêt" }),
@@ -30,5 +31,6 @@ else mesure = await Promise.race([
   new Promise(r => setTimeout(() => r({ issue: recharge ? "rechargée" : "bloqué", par: "import" }), 3000)),
 ]);
 mesure.recharge = recharge;
+mesure.avant = avant;
 console.log(JSON.stringify(mesure));
 process.exit(0);

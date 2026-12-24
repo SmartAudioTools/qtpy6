@@ -65,6 +65,17 @@ def test_deux_causes_a_la_suite_une_fois_chacune(tmp_path: Path) -> None:
     assert charger(stockage, False, "lecteur-perime", "5801")["issue"] == "rechargée"
 
 
+def test_rechargerait_annonce_la_garde_sans_rien_marquer(tmp_path: Path) -> None:
+    """``rechargerait`` dit d'avance ce que ``recharger_une_fois`` fera, sans marquer : SmartTeacher [SE-32] ne vide ses
+    caches qu'avant un rechargement qui aura lieu (W1706, 24/12/2026)."""
+    stockage = tmp_path / "session.json"
+    premier = charger(stockage, False, "lecteur-perime", "a")
+    assert premier["avant"] is True and premier["issue"] == "rechargée", premier
+    second = charger(stockage, False, "lecteur-perime", "a")
+    assert second["avant"] is False and second["issue"] != "rechargée", second
+    assert charger("-", False, "lecteur-perime", "a")["avant"] is False  # sans sessionStorage : ni l'un ni l'autre
+
+
 def test_sans_session_storage_pas_de_rechargement() -> None:
     mesure = charger("-", True)
     assert mesure["nom"] == "TelechargementImpossible" and not mesure["recharge"], mesure

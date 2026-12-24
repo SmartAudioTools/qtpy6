@@ -316,6 +316,12 @@ export function recharger_une_fois(cause, marque = "1") {
   if (recharger) location.reload();
   return recharger;
 }
+// Ce que `recharger_une_fois(cause, marque)` ferait, sans rien marquer ni recharger : de quoi ne rien défaire (caches vidés)
+// avant un rechargement que la garde refusera (déjà fait pour cette marque, ou sessionStorage indisponible).
+export function rechargerait(cause, marque = "1") {
+  marque = String(marque);
+  return rechargements(t => t[cause] !== marque);
+}
 export function oublier_rechargement(cause) {
   rechargements(t => { delete t[cause]; });
 }
