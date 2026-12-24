@@ -295,6 +295,31 @@ async function en_jumeau(fetch_origine, adresse) {
 // `isoler` : la page isolée (crossOriginIsolated, SharedArrayBuffer) par les en-têtes que sw.js ajoute. Une page déjà
 // chargée ne change pas d'en-têtes : à la première visite, elle se recharge UNE fois, une fois sw.js actif (sessionStorage
 // garde contre la boucle si l'isolation échoue malgré tout : erreur signalée, la page continue non isolée).
+// Une page qui se recharge d'elle-même le fait UNE fois par cause et par marque : une seule garde pour toute la page
+// (sessionStorage « qtpy6-rechargement », {cause: marque}), pour que deux causes qui s'enchaînent ne rechargent jamais sans
+// fin. Chaque cause efface SA marque quand elle n'a plus lieu d'être (`oublier_rechargement`) : « isoler » une fois la page
+// isolée, « import » une fois Pyodide chargé ; une cause dont la marque change d'elle-même (la révision d'un sujet) ne
+// l'efface jamais. Rend true si la page se recharge ; false si cette cause l'a déjà fait pour cette marque, ou si
+// sessionStorage manque (navigation privée, accès refusé) : sans garde, pas de rechargement, l'appelant dit la cause
+// (SmartTeacher [SE-33] et [SE-32], W1707 et W1706, 23/12/2026).
+const RECHARGEMENTS = "qtpy6-rechargement";
+function rechargements(changer) {
+  try {
+    const t = JSON.parse(sessionStorage.getItem(RECHARGEMENTS) || "{}"), r = changer(t);
+    sessionStorage.setItem(RECHARGEMENTS, JSON.stringify(t));
+    return r;
+  } catch { return false; }
+}
+export function recharger_une_fois(cause, marque = "1") {
+  marque = String(marque);
+  const recharger = rechargements(t => t[cause] !== marque && (t[cause] = marque, true));
+  if (recharger) location.reload();
+  return recharger;
+}
+export function oublier_rechargement(cause) {
+  rechargements(t => { delete t[cause]; });
+}
+
 export function service_worker(script, { cache = "qtpy6", pyodide, isoler = false, erreur = console.error } = {}) {
   const sw = navigator.serviceWorker;
   if (!sw) return () => {};
@@ -307,12 +332,9 @@ export function service_worker(script, { cache = "qtpy6", pyodide, isoler = fals
   const inscrit = sw.register(url);
   inscrit.catch(erreur);
   if (isoler) {
-    const cle = "qtpy6-isoler", memoire = (f) => { try { return f(sessionStorage); } catch { return null; } };
-    if (self.crossOriginIsolated) memoire(s => s.removeItem(cle));
+    if (self.crossOriginIsolated) oublier_rechargement("isoler");
     else sw.ready.then(() => {
-      if (memoire(s => s.getItem(cle))) return erreur("qtpy6 : page toujours non isolée après rechargement");
-      if (memoire(s => (s.setItem(cle, "1"), true))) location.reload();  // sans stockage, pas de garde : pas de rechargement
-      else erreur("qtpy6 : sessionStorage indisponible, page non isolée");
+      if (!recharger_une_fois("isoler")) erreur("qtpy6 : page non isolée (déjà rechargée, ou sessionStorage indisponible)");
     }).catch(erreur);
   }
   return (filtre = () => true) => {
@@ -874,20 +896,19 @@ export async function preparer(conteneur, { indexURL, archives = [], roues = [],
   // Le moteur et la bibliothèque standard manquent malgré les nouveaux essais : la page le dit à la personne, avec quoi
   // faire, au lieu d'attendre un Pyodide qui ne rendra jamais la main (élève de Seconde, 22/11/2026, 44 visites sur
   // « Failed to fetch » puis « No module named 'encodings' » : un .zip bloqué sur son ordinateur seul, W955 de SmartTeacher).
+  const impossible = (nom, raison) => {
+    noter(`téléchargement impossible : ${nom} (${raison})`);
+    sceller();
+    const erreur = new Error(`le fichier ${nom}, nécessaire au démarrage, n'a pas pu être téléchargé (${raison}). Vérifiez `
+      + "la connexion à Internet et rechargez la page. Si cela recommence sur cet appareil seulement, un antivirus, une "
+      + "extension du navigateur ou un contrôle parental bloque sans doute le téléchargement : essayez un autre navigateur "
+      + "ou un autre appareil.");
+    erreur.name = "TelechargementImpossible";
+    erreur.fichier = nom;
+    return erreur;
+  };
   let perdre;
-  const perte = new Promise((_, rejeter) => {
-    perdre = (nom, raison) => {
-      noter(`téléchargement impossible : ${nom} (${raison})`);
-      sceller();
-      const erreur = new Error(`le fichier ${nom}, nécessaire au démarrage, n'a pas pu être téléchargé (${raison}). Vérifiez `
-        + "la connexion à Internet et rechargez la page. Si cela recommence sur cet appareil seulement, un antivirus, une "
-        + "extension du navigateur ou un contrôle parental bloque sans doute le téléchargement : essayez un autre navigateur "
-        + "ou un autre appareil.");
-      erreur.name = "TelechargementImpossible";
-      erreur.fichier = nom;
-      rejeter(erreur);
-    };
-  });
+  const perte = new Promise((_, rejeter) => { perdre = (nom, raison) => rejeter(impossible(nom, raison)); });
   perte.catch(() => {});  // relevée par la course plus bas, pas en « promesse rejetée » si elle arrive pendant un autre await
   const { prelancer, retablir } = compter(tailles, ["pyodide.asm.wasm", "python_stdlib.zip", ...jumeaux], f => {
     avance.reel("octets", f);
@@ -904,9 +925,24 @@ export async function preparer(conteneur, { indexURL, archives = [], roues = [],
   const zips = archives.map(a => telecharger(a.url));  // en parallèle du chargement de Pyodide
   zips.forEach(z => z.catch(() => {}));  // relevés par le Promise.all plus bas ; après une perte, plus attendus
   if (boucles) boucles_qt();  // avant que Pyodide instancie son module
-  const { loadPyodide } = await Promise.race([import(indexURL + "pyodide.mjs"), perte]);
-  const [py, ...donnees] = await Promise.race([Promise.all([loadPyodide({ indexURL, stdout: print, stderr: print }), ...zips]),
-                                               perte]);
+  // Un module de Pyodide (pyodide.mjs, et pyodide.asm.js qu'il importe) que le réseau refuse : un import() raté ne se refait
+  // pas dans la même page (Chromium n'envoie plus la requête, et un module importeur garde son échec dans Firefox comme dans
+  // Chromium : sonde du 23/12/2026, SmartTeacher [SE-33]). La page se recharge donc une fois ; si cela recommence, la
+  // personne lit quoi faire (élève du 14/12/2026 sous Firefox : « error loading dynamically imported module », en anglais).
+  let py, donnees;
+  try {
+    const { loadPyodide } = await Promise.race([import(indexURL + "pyodide.mjs"), perte]);
+    [py, ...donnees] = await Promise.race([Promise.all([loadPyodide({ indexURL, stdout: print, stderr: print }), ...zips]),
+                                           perte]);
+  } catch (e) {
+    const rate = /dynamically imported module|Importing a module script failed/.exec(String(e?.message));
+    if (!rate) throw e;
+    noter(`module refusé : ${e.message}`);
+    if (recharger_une_fois("import")) return new Promise(() => {});  // la page se recharge
+    const fichier = /([^/\s]+)\s*$/.exec(e.message)?.[1] ?? "pyodide.mjs";
+    throw impossible(fichier, "module refusé par le réseau, même après rechargement de la page");
+  }
+  oublier_rechargement("import");
   module_wasm = py._module;  // le tas et la pile C, dans la boîte noire (etat_wasm)
   py._api.on_fatal = mourir;  // l'API privée de Pyodide (fatal_error l'appelle une fois, après console.error)
   if (boucles) { suspension.M = py._module; figer_les_evenements(py._module); }
