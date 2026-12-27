@@ -38,6 +38,30 @@ def test_application_offscreen(app):
     assert web.application() is app  # idempotente
 
 
+def test_ramasser_libere_les_cycles_d_une_boucle_sans_evenements(app):
+    """Une boucle de lot qui ne rend jamais la main à Qt ne voit jamais passer la minuterie de ``_ramasser`` : sans
+    ``ramasser()``, ses cycles restent (13,8 Go sur 1206 sujets dans ``exporter_eleve.py --deposes-en-retard`` de
+    SmartTeacher, 26/12/2026) ; avec un appel par tour, le dernier cycle de chaque tour est libéré."""
+    import gc
+    import weakref
+
+    class Noeud:
+        pass
+
+    web.application()  # comme SmartTeacher : coupe le ramasse-miettes, ce qui rend ramasser() nécessaire
+    assert not gc.isenabled()
+    survivants = []
+    for _tour in range(30):
+        cycle = [Noeud() for _ in range(2 * gc.get_threshold()[0])]  # de quoi dépasser le seuil de la génération 0
+        for a, b in zip(cycle, cycle[1:] + cycle[:1]):
+            a.voisin = b
+        survivants.append(weakref.ref(cycle[0]))
+        del cycle, a, b
+        web.ramasser()
+    gc.collect()  # le test se rend propre ; la vérification porte sur l'état d'avant
+    assert sum(r() is None for r in survivants) == len(survivants)
+
+
 def test_application_persistant_en_natif(app, tmp_path):
     """Le dossier qui survit d'un lancement à l'autre : en natif, un dossier du disque, créé au besoin ; rien d'autre."""
     dossier = tmp_path / "eleve" / "fichiers"

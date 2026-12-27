@@ -292,16 +292,28 @@ def _ramasser(app):
     from qtpy6.QtCore import QTimer  # noqa: PLC0415
 
     gc.disable()
-    seuils = gc.get_threshold()
-
-    def passer():
-        n0, n1, n2 = gc.get_count()
-        if n0 > seuils[0]:
-            gc.collect(2 if n2 > seuils[2] else 1 if n1 > seuils[1] else 0)
-
     minuterie = QTimer(app)
-    minuterie.timeout.connect(passer)
+    minuterie.timeout.connect(ramasser)
     minuterie.start(500)
+
+
+def ramasser() -> None:
+    """Ramasse ce que le ramasse-miettes aurait ramassé de lui-même depuis son dernier passage (la génération que ses
+    compteurs désignent ; rien s'ils sont sous le seuil). La minuterie de ``_ramasser`` l'appelle entre deux événements ;
+    une boucle de LOT, qui enchaîne les éléments sans rendre la main à Qt, doit l'appeler elle-même entre deux éléments,
+    hors de tout appel de Qt : sans boucle d'événements, la minuterie ne passe jamais, et chaque cycle reste en mémoire
+    (``exporter_eleve.py --deposes-en-retard`` de SmartTeacher : 13,8 Go sur 1206 sujets, les déploiements du 23 et du
+    24/12/2026 morts dans cette étape ; 0,7 Go stable avec un appel par sujet, W1685). Le ramasse-miettes automatique
+    n'est pas rendu aux scripts : un appel de Qt qui rappelle Python (slot synchrone, méthode surchargée) peut s'y
+    trouver sous la pile, et c'est le plantage que ``_ramasser`` évite. Sans effet si le ramasse-miettes est actif."""
+    import gc  # noqa: PLC0415
+
+    if gc.isenabled():
+        return
+    seuils = gc.get_threshold()
+    n0, n1, n2 = gc.get_count()
+    if n0 > seuils[0]:
+        gc.collect(2 if n2 > seuils[2] else 1 if n1 > seuils[1] else 0)
 
 
 def _plein_ecran(app):
