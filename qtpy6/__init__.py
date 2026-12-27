@@ -95,3 +95,13 @@ def scaled(obj, *more):
     if isinstance(obj, list):
         return [scaled(value) for value in obj]
     return obj * QT_SCALE
+
+
+def __getattr__(name: str):
+    """``qtpy6.ramasser`` : le ramasse-miettes est coupé par ``qtpy6.web.application()`` en natif comme dans le
+    navigateur, c'est une politique de tout qtpy6 ; la fonction vit dans ``web`` à côté de ``_ramasser`` par voisinage
+    seulement. Servie à la demande : l'import de ``qtpy6`` ne charge pas ``qtpy6.web`` (51 modules, 110 ms)."""
+    if name == "ramasser":
+        from .web import ramasser
+        return ramasser
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -60,6 +60,8 @@ def test_ramasser_libere_les_cycles_d_une_boucle_sans_evenements(app):
         web.ramasser()
     gc.collect()  # le test se rend propre ; la vérification porte sur l'état d'avant
     assert sum(r() is None for r in survivants) == len(survivants)
+    import qtpy6
+    assert qtpy6.ramasser is web.ramasser  # ce que les applications importent : `from qtpy6 import ramasser`
 
 
 def test_application_persistant_en_natif(app, tmp_path):
