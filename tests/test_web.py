@@ -290,6 +290,23 @@ def test_fenetre_detruite_ne_reste_pas_dans_la_page():
         "échap WindowMaximized True ['WindowMaximized'] ['unlock']"]
 
 
+def test_fenetre_ramassee_quitte_la_page_sans_erreur():
+    """SmartTeacher [L-127] (sonde W1713, 29/12/2026) : une fenêtre de la page dont l'application lâche la dernière
+    référence Python meurt par son enveloppe : le ramasse-miettes efface d'abord les références faibles (la page l'a déjà
+    oubliée), puis le destructeur C++ émet ``destroyed`` ; l'oubli recevait alors ``None`` et levait « cannot create weak
+    reference to 'NoneType' object » dans le rappel."""
+    sortie = en_navigateur(textwrap.dedent(_PAGE_VIVANTE) + textwrap.dedent(_PLEIN_ECRAN) + textwrap.dedent("""
+        import gc, sys
+        erreurs = []
+        sys.excepthook = lambda t, v, tb: erreurs.append(repr(v))
+        f.show()  # la principale ; la fenêtre lâchée est une autre
+        g = QMainWindow(); g.show(); tour()
+        del g; tour(); gc.collect(); tour()
+        print("erreurs", erreurs)
+    """))
+    assert sortie.splitlines()[-1] == "erreurs []"
+
+
 def test_dialogue_menu_et_outil_restent_a_leur_taille():
     """Le plein écran d'office de Qt-WASM ne devient « couvrir la page » que pour une fenêtre de premier plan
     (``Qt.Window``) : un dialogue non modal montré par ``show()``, un menu, une fenêtre ``Qt.Tool`` restent à leur

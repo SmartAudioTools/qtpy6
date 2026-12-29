@@ -381,7 +381,9 @@ def _plein_ecran(app):
         pages.add(fenetre)
         # une fenêtre détruite dont l'application garde l'enveloppe Python quitte la page : la parcourir lèverait
         # « already deleted » (SmartTeacher [L-124], lecteur détruit au retour à l'accueil, 11/12 et 16/12/2026)
-        fenetre.destroyed.connect(lambda _=None, f=weakref.ref(fenetre): oublier(f()))
+        # une fenêtre lâchée par l'application meurt par son enveloppe : les références faibles tombent d'abord (les
+        # ensembles faibles l'ont déjà oubliée), puis le destructeur C++ émet destroyed, où f() vaut None ([L-127])
+        fenetre.destroyed.connect(lambda _=None, f=weakref.ref(fenetre): (g := f()) is None or oublier(g))
         fenetre.installEventFilter(filtre)
         if not fenetre.windowFlags() & sans_cadre:
             fenetre.setWindowFlag(sans_cadre, True)  # cache la fenêtre si elle était montrée : remontrée par l'appelant

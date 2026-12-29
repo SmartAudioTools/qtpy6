@@ -51,6 +51,7 @@ SIMULTANES = 4  # Workers vivants à la fois par défaut ([L-79], mesure de W148
 _VIVANTS: list = []  # les ProcessusWeb dont le Worker tourne
 _FILE: list = []  # ceux qui attendent une place (``start`` au-delà de la borne), dans l'ordre
 _URL_WORKER = None
+_WASM = None  # la promesse du WebAssembly.Module de pyodide.asm.wasm, compilé une fois pour tous les Workers de la page
 _FICHIERS_WORKER = ("preambule.py", "zmq_web.py", "threading_web.py", "psutil_web.py", "pyxel_web.py",
                     "memoire_partagee.py", "socket_web.py", "son_web.py")  # de qtpy6/web, ce que le préambule du worker importe
 
@@ -61,7 +62,25 @@ def _nouveau_worker():
     from . import memoire_partagee  # noqa: PLC0415
     worker = js.Worker.new(_url_worker(), type="module")
     memoire_partagee.enregistrer_worker(worker)
+    _envoyer_wasm(worker)
     return worker
+
+
+def _envoyer_wasm(worker) -> None:
+    """Le moteur de Pyodide (``pyodide.asm.wasm``) est compilé UNE fois par la page et transmis à chaque Worker, qui
+    l'instancie sans le recompiler (``travailleur.js``, ``wasm_recu``). Chaque Worker le compilait pour lui seul : son
+    code (≈ 16 Mo) restait dans le processus de rendu après sa fin, et 149 Workers de correction (sonde W1713,
+    Chromium) montaient le plancher de la page de 0,5 à 1,2 Go ; module partagé : 0,7 Go (SmartTeacher [SE-37], DONE
+    Lecteur). Une compilation qui échoue (type MIME, réseau) envoie ``None`` : le Worker reprend le chemin de Pyodide et
+    le dit dans la console."""
+    import js  # noqa: PLC0415
+    global _WASM
+    if _WASM is None:
+        _WASM = js.WebAssembly.compileStreaming(js.fetch(_index_url() + "pyodide.asm.wasm"))
+        _WASM.catch(lambda e: js.console.warn(f"qtpy6.web : pyodide.asm.wasm non compilé par la page ({e}), "
+                                              "chaque Worker le compile"))
+    _WASM.then(lambda m: worker.postMessage(js.Object.fromEntries([["wasm", m]])),
+               lambda _e: worker.postMessage(js.Object.fromEntries([["wasm", None]])))
 
 
 _RESERVE = None  # prechauffer() : (worker, indexURL) — un worker neuf dont le Pyodide charge, consommé par le prochain start()

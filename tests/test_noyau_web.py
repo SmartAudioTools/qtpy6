@@ -72,6 +72,10 @@ def faux_js(monkeypatch):
     worker = FauxWorker()
     js = types.ModuleType("js")
     js.Worker = types.SimpleNamespace(new=lambda *a, **k: worker)
+    promesse = types.SimpleNamespace(then=lambda *a: None, catch=lambda *a: None)  # le module WASM (_envoyer_wasm) n'arrive jamais
+    js.WebAssembly = types.SimpleNamespace(compileStreaming=lambda r: promesse)
+    js.fetch = lambda url: None
+    monkeypatch.setattr("qtpy6.web.travailleur._WASM", None)
     ffi = types.ModuleType("pyodide.ffi")
     ffi.create_proxy = lambda f: f
     ffi.to_js = lambda o, **k: types.SimpleNamespace(buffer=o) if isinstance(o, bytes) else o

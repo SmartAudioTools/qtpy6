@@ -27,6 +27,16 @@ WebAssembly.Memory.prototype.grow = function (pages) {
   if (this.buffer.byteLength + pages * 65536 > self.qtpy6_plafond) throw new RangeError("plafond de mémoire (RLIMIT_AS)");
   return grandir.call(this, pages);
 };
+// Le moteur de Pyodide compilé par la page, reçu par {wasm: WebAssembly.Module | null} (travailleur.py, _envoyer_wasm) :
+// l'instanciation de Pyodide le prend au lieu de recompiler pyodide.asm.wasm. La réponse que Pyodide a quand même
+// demandée n'est PAS annulée : l'annuler (body.cancel) portait le pic d'une correction à 3 Go (sonde W1713). null (la page n'a pas pu compiler) : le chemin de Pyodide, dit dans la console.
+let wasm_recu; const wasm = new Promise(r => { wasm_recu = r; });
+const instancier_flux = WebAssembly.instantiateStreaming;
+WebAssembly.instantiateStreaming = async (reponse, imports) => {
+  const m = await wasm;
+  if (!m) { console.warn("qtpy6.web : pyodide.asm.wasm compilé par ce Worker"); return instancier_flux.call(WebAssembly, reponse, imports); }
+  return { instance: await WebAssembly.instantiate(m, imports), module: m };
+};
 let py, module, appeler, courant = 0, file = Promise.resolve();  // courant : le numéro de l'appel en cours, 0 hors de tout appel (l'import du module)
 let prechauffe = null;  // {indexURL, py: Promise, roues: Set} : le Pyodide lancé par {prechauffer}, qu'un {lancer} du même
                         // indexURL reprend, et les URL des roues qui y sont installées
@@ -169,6 +179,7 @@ _executer(**_lancement)
 
 onmessage = e => {
   const m = e.data;
+  if ("wasm" in m) { wasm_recu(m.wasm); return; }
   if (m.memoire) { (self.qtpy6_memoires ??= new Map()).set(m.memoire.nom, m.memoire.sab); return; }  // memoire_partagee.py
   if (m.zmq) { self.recevoir_page ? self.recevoir_page(m.zmq) : zmq_tampon.push(m.zmq); return; }
   if (m.prechauffer) {  // le rejet est gardé pour le {lancer} qui consommera (le catch vide évite l'« unhandled rejection »)
