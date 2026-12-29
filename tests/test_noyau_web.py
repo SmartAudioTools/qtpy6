@@ -4,7 +4,9 @@
 
 import asyncio
 import io
+import json
 import os
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -619,7 +621,21 @@ def test_plafond_du_tas_refuse_memory_grow_au_dela():
     r = subprocess.run(["node", str(Path(__file__).parent / "plafond_harnais.mjs"), js.as_uri()], capture_output=True,
                        text=True, timeout=60, check=True)
     assert json.loads(r.stdout.strip().splitlines()[-1]) == {"sans": "ok", "sous": "ok", "au_dela": "RangeError",
-                                                              "taille": 4, "leve": "ok"}
+                                                              "taille": 4, "leve": "ok", "part_sous": "ok",
+                                                              "part_au_dela": "RangeError"}
+
+
+def test_part_de_la_page_rend_memory_error_dans_le_vrai_pyodide():
+    """[L-128] Le vrai Pyodide du Worker sous ``travailleur.js`` : un programme qui alloue sans fin lit MemoryError à la
+    part de la page (``qtpy6_part``), et l'interpréteur vit encore. Sans elle, quatre variantes de correction montaient
+    chacune à 620 Mo et la page à 3 Go, tuée chez un élève (SmartTeacher, DONE Lecteur)."""
+    pyodide = Path(__file__).parent.parent / "site" / "pyodide"
+    if shutil.which("node") is None or not (pyodide / "pyodide.mjs").exists():
+        pytest.skip("node ou site/pyodide absent")
+    js = Path(__file__).parent.parent / "qtpy6" / "web" / "js" / "travailleur.js"
+    r = subprocess.run(["node", str(Path(__file__).parent / "part_pyodide_harnais.cjs"), str(js), pyodide.as_uri() + "/"],
+                       capture_output=True, text=True, timeout=120, check=True)
+    assert json.loads(r.stdout.strip().splitlines()[-1]) == {"lu": "MemoryError", "vivant": 45, "depasse": False}
 
 
 def test_preambule_resource_rlimit_as_pose_le_plafond():
@@ -731,6 +747,9 @@ def test_processus_au_dela_de_la_borne_attendent_une_place(faux_js, monkeypatch)
     p[0]._recevoir(types.SimpleNamespace(data=types.SimpleNamespace(to_py=lambda: {"fin": 0})))
     assert len(crees) == 3 and demarres == [0, 1, 2], "une place libérée n'a pas lancé le suivant"
     assert [list(m) for m in crees[2].postes] == [["lancer"], ["entree"], ["entree"]], "stdin d'un processus en file perdu"
+    # [L-128] chaque Worker reçoit sa part du tas de la page, le premier aussi, lancé seul : sans elle, quatre programmes
+    # qui allouent sans fin portaient la page à 3 Go
+    assert {w.postes[0]["lancer"]["part"] for w in crees} == {travailleur.MEMOIRE_PAGE // 2}
     assert p[2].state() == p[2].ProcessState.Running
     p[1].kill()
     assert len(crees) == 3, "un processus tué en file a été lancé"

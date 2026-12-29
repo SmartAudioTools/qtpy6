@@ -8,8 +8,8 @@
 //           ait appelé zmq_pret), émis : {zmq: message} de même,
 //           {prechauffer: {indexURL, roues}} (charger Pyodide dès maintenant, sans script : le {lancer} qui suivra
 //           l'épargne ; roues : [url de .whl] installées ensuite, que le {lancer} ne chargera plus ; répétable),
-//           {lancer: {indexURL, zip, dossier, argv, cwd, roues, env, web}} (env : os.environ du programme ; web : le dossier
-//           qtpy6/web dépaqueté, d'où le préambule), {entree: texte} (stdin), {entree: null} (fin de fichier),
+//           {lancer: {indexURL, zip, dossier, argv, cwd, roues, env, web, part}} (env : os.environ du programme ; web : le dossier
+//           qtpy6/web dépaqueté, d'où le préambule ; part : octets de tas au plus, travailleur.py MEMOIRE_PAGE), {entree: texte} (stdin), {entree: null} (fin de fichier),
 //           {signal: n} (Popen.send_signal hors SIGKILL/SIGTERM, page non isolée : gardé dans self.signaux, que le
 //           préambule livre au prochain time.sleep ; page isolée : lancer.interruption, Uint8Array sur SharedArrayBuffer
 //           donné à pyodide.setInterruptBuffer, où la page écrit le signal, lu à chaque bytecode) ;
@@ -21,10 +21,13 @@ globalThis.window ??= globalThis;  // AVANT loadPyodide : SDL (pyxel_web.py) fig
 // Pyodide ne grandit que par Memory.grow ; refusé au-delà du plafond, malloc rend NULL et Python lève MemoryError, comme
 // sous la limite du bureau. Sans plafond, le worker grandissait sans borne (≈ 570 Mo en 10 s pour la boucle de [L-79]
 // sous Chromium, SmartTeacher). Le worker n'héberge que ce Pyodide : le prototype est le sien.
+// qtpy6_part : la part de la mémoire de la page que ce Worker peut prendre ({lancer: {part}}, travailleur.py MEMOIRE_PAGE) ;
+// le plus petit des deux borne le tas : les Workers d'une page partagent UN processus de rendu ([L-128]).
 self.qtpy6_plafond = Infinity;  // octets
+self.qtpy6_part = Infinity;  // octets
 const grandir = WebAssembly.Memory.prototype.grow;
 WebAssembly.Memory.prototype.grow = function (pages) {
-  if (this.buffer.byteLength + pages * 65536 > self.qtpy6_plafond) throw new RangeError("plafond de mémoire (RLIMIT_AS)");
+  if (this.buffer.byteLength + pages * 65536 > Math.min(self.qtpy6_plafond, self.qtpy6_part)) throw new RangeError("plafond de mémoire (RLIMIT_AS)");
   return grandir.call(this, pages);
 };
 // Le moteur de Pyodide compilé par la page, reçu par {wasm: WebAssembly.Module | null} (travailleur.py, _envoyer_wasm) :
@@ -98,7 +101,8 @@ function charger(indexURL) {
     .then(p => garder(p, m => { postMessage({ sortie_erreur: "\n" + m + "\n" }); postMessage({ fin: 1 }); }));
 }
 
-async function lancer({ indexURL, zip, dossier, argv, cwd, roues, env, web, interruption }) {
+async function lancer({ indexURL, zip, dossier, argv, cwd, roues, env, web, interruption, part }) {
+  self.qtpy6_part = part ?? Infinity;
   const reserve = prechauffe?.indexURL === indexURL ? prechauffe : null;
   py = await (reserve ? reserve.py : charger(indexURL));  // un échec du préchauffage ressort ici, en {erreur}
   prechauffe = null;

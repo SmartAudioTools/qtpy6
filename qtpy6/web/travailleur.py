@@ -48,6 +48,13 @@ from qtpy6.web.preambule import _vers_python
 
 REGLAGES = {}  # configurer() : indexURL, roues, filtre, simultanes
 SIMULTANES = 4  # Workers vivants à la fois par défaut ([L-79], mesure de W1487 au DONE Lecteur de SmartTeacher)
+# Le tas que les Workers d'une page se partagent (octets) : ils vivent dans UN processus de rendu, quand chaque programme
+# du bureau a sa mémoire. Chaque Worker en a sa part, MEMOIRE_PAGE divisé par la borne des vivants, un ▶ seul aussi :
+# au lancement rien ne dit si d'autres suivront (le premier programme d'un lot de correction part seul), et sa part ne
+# se reprend plus une fois le calcul lancé. Au-delà, MemoryError, comme à la limite RLIMIT_AS du bureau (travailleur.js,
+# qtpy6_part). Sans elle, quatre variantes de correction qui allouent sans fin montaient chacune à 620 Mo avant leur
+# délai, et la page à 3 Go ([L-128], sonde W1716 de SmartTeacher, DONE Lecteur, d'où vient le seuil).
+MEMOIRE_PAGE = 1 << 30
 _VIVANTS: list = []  # les ProcessusWeb dont le Worker tourne
 _FILE: list = []  # ceux qui attendent une place (``start`` au-delà de la borne), dans l'ordre
 _URL_WORKER = None
@@ -390,7 +397,9 @@ class ProcessusWeb(QObject):
         self._interruption = js.Uint8Array.new(js.SharedArrayBuffer.new(1)) if getattr(js, "crossOriginIsolated", False) \
             else None
         _VIVANTS.append(self)
-        self.worker.postMessage(_objet({"lancer": {**lancement, "indexURL": indexURL, "interruption": self._interruption}}),
+        part = MEMOIRE_PAGE // (REGLAGES.get("simultanes") or SIMULTANES)
+        self.worker.postMessage(_objet({"lancer": {**lancement, "indexURL": indexURL, "interruption": self._interruption,
+                                                   "part": part}}),
                                 [lancement["zip"].buffer])
         en_file, self._en_file = self._en_file, []
         for message in en_file:

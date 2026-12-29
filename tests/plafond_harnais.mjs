@@ -12,4 +12,8 @@ const au_dela = essai(1);                 // 5 pages : refusé
 const taille = m.buffer.byteLength / 65536;
 self.qtpy6_plafond = Infinity;
 const leve = essai(1);
-console.log(JSON.stringify({ sans, sous, au_dela, taille, leve }));
+self.qtpy6_part = 6 * 65536;            // [L-128] la part de la page, plus petite que le plafond : elle borne seule
+self.qtpy6_plafond = 64 * 65536;
+const part_sous = essai(1);             // 6 pages : à la part, permis
+const part_au_dela = essai(1);          // 7 pages : refusé
+console.log(JSON.stringify({ sans, sous, au_dela, taille, leve, part_sous, part_au_dela }));
