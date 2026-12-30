@@ -23,6 +23,20 @@ Mo téléchargés), et que perd-on ? Rendu : une note `notes/AAAA-MM-JJ - Suppre
 - [ ] **`exec()`** des dialogues, menus, boucles, `QDrag.exec` (aujourd'hui `qtpy6.web.bloquant`, `boucles_qt`) :
   vérifier si le mode JSPI/asyncify propre à Qt 6 pour WebAssembly couvre les mêmes cas, dont `QDrag.exec` et les
   sélecteurs de fichiers ; si oui, retirer notre couche.
+  30/12/2026 (W1725, piste 2b) : là où Python ne peut pas suspendre mais où Qt le peut (`suspension.qt_peut`),
+  exec passe par la boucle native de Qt (`bloquant._par_qt`) ; la doublure reste le repli sans suspension, et le chemin
+  run_sync là où Python suspend. Reste : `QDrag.exec`, les sélecteurs de fichiers, et décider si le chemin run_sync
+  peut céder la place à la boucle native partout où Qt suspend (essai `essais/exec_virtuelle`).
+  Sortie au refus (piste (b)) : si Qt refuse finalement de suspendre (SuspendError, W929, Safari), `refuser` de
+  qtpy6web.js appelle la sortie empilée par `_par_qt` dans `qtpy6Suspension.boucles` ; l'appel rend le repli d'avant.
+  Risque restant (relecteur W1725, non reproduit) : la sortie va au sommet de la pile quelle que soit la pile wasm qui
+  refuse (tâche dans un QDrag.exec pendant qu'une boucle de `_par_qt` est suspendue, frame JS sous cette boucle
+  seulement) : repli à tort, sans gel. Piste : marquer chaque boucle avec l'état de suspension qui lui appartient.
+- [ ] **`exec_` natif (QMenu.exec_, QDialog.exec_) appelé directement dans la pompe** (W1725, 30/12/2026, scénarios A
+  et D de `essais/exec_virtuelle`) : Qt y ouvre sa propre boucle sans passer par `_par_qt` ; si Qt y refuse la
+  suspension (SuspendError de W929, une frame JavaScript entre Qt et l'entrée promettante, Safari seul), rien de qtpy6
+  ne peut la quitter et la page fige. Non reproduit hors refus forcé ; aucun appel de SmartTeacher n'y passe. Piste :
+  faire passer aussi `exec_` par `_par_qt`, ou une sortie au refus dans Qt lui-même (rapport pour Qt).
 - [ ] **`QFontDatabase.systemFont(FixedFont)`** : embarquer une police à chasse fixe dans Qt plutôt que prendre la
   première chargée par l'application.
 

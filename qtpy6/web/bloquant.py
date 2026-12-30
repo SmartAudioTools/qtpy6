@@ -163,10 +163,41 @@ _pompe_tourne = False  # la pompe est dans processEvents (et Qt y a peut-être s
 # La page part (de ``pagehide`` à ``pageshow``, posé par ``qtpy6.web._etat_de_la_page``) : aucune tâche n'est plus promise,
 # un slot reporté ne passerait jamais (``_relayer`` l'appelle donc sur place, comme une connexion directe en natif).
 _partante = False
+_par_qt = None  # attend par une QEventLoop native que Qt suspend lui-même : posé par ``doubler_qtcore``
 
 
 def _peut_suspendre():
     return _pyodide_peut() and (_actif or (_suspendus == 0 and not _pompe_tourne) or _en_tache())
+
+
+def _qt_peut_suspendre():
+    """Qt peut suspendre ici sa propre boucle (``QEventLoop::exec`` → qtSuspendJs) : la décision de l'aiguilleur de
+    qtpy6web.js (``suspension.qt_peut``, la même que ``decider``), lue telle quelle. Sans boucles_qt, hors navigateur : non."""
+    try:
+        import js  # noqa: PLC0415
+    except ImportError:
+        return False
+    s = getattr(js, "qtpy6Suspension", None)
+    return s is not None and hasattr(s, "qt_peut") and bool(s.qt_peut())
+
+
+class _Refusee(Exception):
+    """Qt a refusé de suspendre la boucle de ``_par_qt`` (SuspendError de W929 : une frame JavaScript entre Qt et
+    l'entrée promettante, vue sur Safari seul) : l'appelant prend le repli d'avant la piste 2b."""
+
+
+_REFUSEE = object()
+
+
+def _peut_attendre():
+    return _peut_suspendre() or (_par_qt is not None and _qt_peut_suspendre())
+
+
+def _attendre(brancher):
+    """Attend que ``brancher(resoudre)`` ait appelé ``resoudre(valeur)`` ; rend la valeur. Python suspend s'il le peut
+    (``_suspendre``), sinon Qt dans sa propre boucle (``_par_qt`` : méthode virtuelle appelée par Qt, piste 2b, W1725).
+    L'appelant a vérifié ``_peut_attendre()``."""
+    return _suspendre(brancher) if _peut_suspendre() else _par_qt(brancher)
 
 
 def _en_tache():
@@ -241,7 +272,7 @@ def attendre_signal(signal, _connect=None):
             signal.disconnect(une_fois)
             resoudre(args)
         (_connect or type(signal).connect)(signal, une_fois)
-    return _suspendre(brancher)
+    return _attendre(brancher)
 
 
 # --- connect : les slots venus de Qt passent par la boucle asyncio ---------------------------------------------------
@@ -543,13 +574,51 @@ def doubler_qtcore(ns):
     QObject.thread = lambda self: ns["QThread"].currentThread()
 
     # QEventLoop.exec : suspendre jusqu'à quit()/exit().
+    # La boucle native, quand Python ne peut pas suspendre mais Qt le peut (méthode virtuelle appelée par Qt dans la
+    # pompe) : Qt la suspend lui-même (qtSuspendJs), comme QDrag.exec. Mesuré (essais/exec_virtuelle, 30/12/2026, Qt-WASM
+    # 0.29.3.12, trois passages Firefox) : menu, dialogue, menu dans un dialogue, vrai clic, tous rendus comme en natif.
+    exec_natif, exit_natif = QEventLoop.exec, QEventLoop.exit
+
+    def par_qt(brancher):
+        boucle, fin = QEventLoop(), []
+
+        def resoudre(valeur=None):
+            if not fin:
+                fin.append(valeur)
+                exit_natif(boucle, 0)
+
+        def refusee():  # qtpy6web.js (refuser) : Qt n'a pas pu suspendre cette boucle, qui tournerait sans fin
+            if not fin:
+                fin.append(_REFUSEE)
+                exit_natif(boucle, 0)
+        brancher(resoudre)
+        if not fin:
+            import js
+            from pyodide.ffi import create_proxy
+            pile, quitter = js.qtpy6Suspension.boucles, create_proxy(refusee)
+            pile.push(quitter)
+            try:
+                exec_natif(boucle)
+            finally:
+                pile.pop()
+                quitter.destroy()
+        if fin and fin[0] is _REFUSEE:
+            raise _Refusee
+        return fin[0] if fin else None
+
+    global _par_qt
+    _par_qt = par_qt
+
     def boucle_exec(self, flags=None):
-        if not _peut_suspendre():
+        if not _peut_attendre():
             _avertir("QEventLoop.exec()")
             return -1
         self._qtpy6_fin = []
         try:
-            return _suspendre(self._qtpy6_fin.append)
+            return _attendre(self._qtpy6_fin.append)
+        except _Refusee:
+            _avertir("QEventLoop.exec()")
+            return -1
         finally:
             del self._qtpy6_fin
 
@@ -630,14 +699,18 @@ def doubler_qtwidgets(ns):
     doubler_exec_application(ns["QApplication"])
 
     def dialogue_exec(self):
-        if not _peut_suspendre():
+        if not _peut_attendre():
             _avertir(f"{type(self).__name__}.exec()")
             self.open()
             return 0
         if self.windowModality() == Qt.WindowModality.NonModal:
             self.setWindowModality(Qt.WindowModality.ApplicationModal)
         self.show()
-        (resultat,) = attendre_signal(self.finished, connect)
+        try:
+            (resultat,) = attendre_signal(self.finished, connect)
+        except _Refusee:  # le dialogue reste affiché et utilisable, comme le repli
+            _avertir(f"{type(self).__name__}.exec()")
+            return 0
         return resultat
 
     def menu_exec(self, *args, **kwargs):
@@ -649,7 +722,7 @@ def doubler_qtwidgets(ns):
             return menu_exec(menu, pos, kwargs.get("at", at))
         pos = args[0] if args else kwargs.get("pos", QCursor.pos())
         at = args[1] if len(args) > 1 else kwargs.get("at")
-        if not _peut_suspendre():
+        if not _peut_attendre():
             _avertir("QMenu.exec()")
             self.popup(pos, at)
             return None
@@ -660,7 +733,10 @@ def doubler_qtwidgets(ns):
             connect(self.aboutToHide, fin[0])
         connect(self.triggered, choisie.append)
         self.popup(pos, at)
-        _suspendre(brancher)
+        try:
+            _attendre(brancher)
+        except _Refusee:  # le menu reste ouvert, comme le repli (popup)
+            _avertir("QMenu.exec()")
         self.triggered.disconnect(choisie.append)
         self.aboutToHide.disconnect(fin[0])  # un menu gardé resservira : ne pas y empiler les connexions
         return choisie[-1] if choisie else None

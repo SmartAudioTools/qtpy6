@@ -5,7 +5,12 @@ la boucle de Qt (``QEventLoop::exec`` → ``qtSuspendJs``, le chemin qui sert d�
 
 ``exec_`` n'est pas doublé par ``bloquant`` (seul ``exec`` l'est) : c'est le ``QMenu::exec`` / ``QDialog::exec`` natif de
 Qt. Scénarios, chacun dans la méthode virtuelle d'un widget :
-  R. référence : la doublure actuelle (``menu.exec``) dans ``contextMenuEvent`` (attendu : None tout de suite) ;
+  R. la doublure (``menu.exec``) dans ``contextMenuEvent`` : avant la piste 2b, None tout de suite ; depuis, la boucle
+     native de Qt (``bloquant._par_qt``), attendu « B » ; RD, de même ``QDialog.exec`` doublé, attendu 7 ;
+  X. deux dialogues doublés : le second ouvert par une minuterie pendant que le premier bloque, fermés dans le désordre
+     (le premier d'abord) : le premier rend 7, le second 8 (X2). Dans le navigateur, le premier rend dès sa fermeture
+     (deux piles indépendantes : Qt suspend l'une, Python l'autre) ; en natif, après le second (boucles imbriquées) ;
+  N. sans suspension possible (``qtpy6Suspension.qt_peut`` forcé à faux) : le repli d'avant, None sans bloquer ;
   A. ``menu.exec_`` dans ``contextMenuEvent``, l'événement POSTÉ (Qt l'envoie dans la pompe, entrée promettante) ;
   D. un QDialog par la boucle de ``QDialog::exec`` (``QEventLoop.exec_`` natif : ``QDialog.exec`` est virtuel, la
      doublure intercepte aussi ``exec_``) dans ``contextMenuEvent``, même entrée ;
@@ -70,7 +75,7 @@ def choisir_b(menu):
         QtWidgets.QApplication.sendEvent(menu, QtGui.QKeyEvent(t, Qt.Key.Key_Return, Qt.KeyboardModifier.NoModifier))
 
 
-def mesurer(nom, ouvrir, fermer, attendu):
+def mesurer(nom, ouvrir, fermer, attendu, bloque=True):
     """``ouvrir()`` lance l'exec et rend sa valeur ; ``fermer`` part 800 ms après par une minuterie Python."""
     t, tics, avant = time.monotonic(), TICS[0], compteurs()
     QtCore.QTimer.singleShot(800, fermer)
@@ -81,7 +86,7 @@ def mesurer(nom, ouvrir, fermer, attendu):
         valeur = f"exception {type(e).__name__}: {e}"
     duree, n = time.monotonic() - t, TICS[0] - tics
     texte = valeur.text() if isinstance(valeur, QtGui.QAction) else valeur
-    ok = texte == attendu and duree >= 0.7
+    ok = texte == attendu and (duree >= 0.7) == bloque
     RESULTATS[nom] = "OK" if ok else "ECHEC"
     note(f"{nom} : rendu {texte!r} (attendu {attendu!r}) en {duree:.2f} s, {n} tics pendant, {avant} -> {compteurs()}"
          f" : {RESULTATS[nom]}")
@@ -147,7 +152,82 @@ class Zone(QtWidgets.QLabel):
     def contextMenuEvent(self, e):
         m = menu_abc(self)
         if self.mode == "R":
-            mesurer("R (doublure exec)", lambda: m.exec(e.globalPos()), lambda: choisir_b(m), None if WEB else "B")
+            mesurer("R (doublure exec)", lambda: m.exec(e.globalPos()), lambda: choisir_b(m), "B")
+        elif self.mode == "RD":
+            d = QtWidgets.QDialog(self)
+            mesurer("RD (doublure QDialog.exec)", d.exec, lambda: d.done(7), 7)
+        elif self.mode == "X":
+            d1, d2 = QtWidgets.QDialog(self), QtWidgets.QDialog(self)
+            RESULTATS["X2 (second dialogue rendu 8)"] = "ECHEC"
+
+            def second():
+                r = d2.exec()
+                RESULTATS["X2 (second dialogue rendu 8)"] = "OK" if r == 8 else f"ECHEC {r!r}"
+                note(f"X2 : second dialogue rendu {r!r}")
+            QtCore.QTimer.singleShot(300, second)
+            QtCore.QTimer.singleShot(1200, lambda: d2.done(8))
+            mesurer("X (deux dialogues, désordre)", d1.exec, lambda: d1.done(7), 7)
+        elif self.mode == "N":
+            s = js.window.qtpy6Suspension if WEB else None
+            garde = s.qt_peut if s else None
+            if s:
+                from pyodide.ffi import create_proxy
+                s.qt_peut = create_proxy(lambda: False)
+            try:
+                mesurer("N (sans suspension, repli)", lambda: m.exec(e.globalPos()), lambda: m.close(), None,
+                        bloque=not WEB)
+            finally:
+                if s:
+                    s.qt_peut = garde
+        elif self.mode == "F":  # Qt refuse la suspension DANS la boucle de _par_qt (qt_peut a dit oui) : repli
+            s = js.window.qtpy6Suspension if WEB else None
+            # refus à CHAQUE tentative, comme Safari (W929) : un refus unique, Qt le retente au tour suivant et réussit
+            if s:
+                s.refus_force = 10 ** 9
+            d = QtWidgets.QDialog(self)
+            try:
+                mesurer("F (refus forcé, repli)", d.exec, lambda: d.done(7), 0 if WEB else 7, bloque=not WEB)
+            finally:
+                if s:
+                    s.refus_force = 0
+            QtCore.QTimer.singleShot(900, lambda: d.done(0))
+        elif self.mode == "FD":  # même chose, refusé par decider (aucun état sauvé) au lieu de suspendre qui lève
+            s = js.window.qtpy6Suspension if WEB else None
+            if s:
+                s.refus_decider = 10 ** 9
+            d = QtWidgets.QDialog(self)
+            try:
+                mesurer("FD (refus de decider, repli)", d.exec, lambda: d.done(7), 0 if WEB else 7, bloque=not WEB)
+            finally:
+                if s:
+                    s.refus_decider = 0
+            QtCore.QTimer.singleShot(900, lambda: d.done(0))
+        elif self.mode == "FX":  # deux boucles imbriquées, seule l'intérieure refusée : l'extérieure attend toujours
+            s = js.window.qtpy6Suspension if WEB else None
+            d1, d2 = QtWidgets.QDialog(self), QtWidgets.QDialog(self)
+            RESULTATS["FX2 (intérieure refusée)"] = "ECHEC"
+
+            def interieure():
+                if s:
+                    s.refus_force = 10 ** 9
+                try:
+                    r = d2.exec()
+                finally:
+                    if s:
+                        s.refus_force = 0
+                attendu = 0 if WEB else 8
+                RESULTATS["FX2 (intérieure refusée)"] = "OK" if r == attendu else f"ECHEC {r!r}"
+                note(f"FX2 : intérieure rendue {r!r} (attendu {attendu!r})")
+            # timerEvent : appelé par la boucle native de Qt (pas par la pompe), d2.exec y passe par _par_qt ; une
+            # minuterie Python passerait par la pompe, où Python suspend lui-même, et le refus irait à d1
+            class Minuterie(QtCore.QObject):
+                def timerEvent(self, ev):
+                    self.killTimer(ev.timerId())
+                    interieure()
+            self._minuterie = Minuterie()
+            self._minuterie.startTimer(300)
+            QtCore.QTimer.singleShot(1200, lambda: d2.done(8))
+            mesurer("FX (extérieure attend)", d1.exec, lambda: d1.done(7), 7)
         elif self.mode == "A":
             mesurer("A (exec_ natif, pompe)", lambda: m.exec_(e.globalPos()), lambda: choisir_b(m), "B")
         elif self.mode == "D":
@@ -219,6 +299,6 @@ def fin():
 
 
 QtCore.QTimer.singleShot(1500, lambda: poster_contexte(
-    "R", lambda: poster_contexte("A", lambda: poster_contexte("D", lambda: poster_contexte(
-        "E1", lambda: poster_contexte("E2", lambda: clic_reel(fin)))))))
+    "R", lambda: poster_contexte("RD", lambda: poster_contexte("X", lambda: poster_contexte("N", lambda: poster_contexte("F", lambda: poster_contexte("FD", lambda: poster_contexte("FX", lambda: poster_contexte("A", lambda: poster_contexte("D", lambda: poster_contexte(
+        "E1", lambda: poster_contexte("E2", lambda: clic_reel(fin)))))))))))))
 app.exec()

@@ -534,7 +534,8 @@ export function syncify_refusable(suspendre, module_de) {
   };
   return new WebAssembly.Instance(new WebAssembly.Module(AIGUILLEUR_SYNC), { env: { suspendre, refuser } }).exports.s;
 }
-export const suspension = { promettant: false, tache: false, qtEnTache: false, suspendu: false, suspensions: 0, refus: 0, refus_sync: 0, M: null, detruit: "" };
+export const suspension = { promettant: false, tache: false, qtEnTache: false, suspendu: false, suspensions: 0, refus: 0, refus_sync: 0, M: null, detruit: "",
+  boucles: [], refus_force: 0, refus_decider: 0 };  // refus_* : essais seulement
 export function boucles_qt() {  // exportée pour tests/suspension_harnais.mjs
   globalThis.Asyncify ??= { handleAsync: f => f(), makeAsyncFunction: f => f };
   const minuteries = new Map();  // id → fonction, des setTimeout à 0 ms : le repli sans suspension en tire celles de Qt
@@ -555,6 +556,9 @@ export function boucles_qt() {  // exportée pour tests/suspension_harnais.mjs
       env.syncifyHandler = syncify_refusable(env.syncifyHandler, () => suspension.M);
     if (!env || !env.__asyncjs__qtSuspendJs) return imports;
     const { saveState, restoreState } = env, s = suspension;
+    // La seule décision « Qt peut suspendre ici » : decider la prend, bloquant (_qt_peut_suspendre) la lit avant de
+    // laisser un exec() à la boucle native de Qt (méthode virtuelle appelée par Qt, piste 2b, W1725).
+    s.qt_peut = () => !!((s.promettant || s.tache) && s.M && s.M.qtSuspendResumeControl);
     // Le refus ne passe JAMAIS par l'import Suspending : JavaScriptCore (Safari) suspend à chaque appel d'un tel import,
     // même quand la fonction rend une valeur ordinaire (« The spec requires us to suspend even if the wrapped function
     // returned a real value », WebAssemblySuspending.cpp), et vérifie à chaque appel la pile jusqu'à l'entrée promettante ;
@@ -566,8 +570,22 @@ export function boucles_qt() {  // exportée pour tests/suspension_harnais.mjs
     // iPhone, le 22/11/2026, W929) : `decider` ne la voit pas, `suspendre` lève alors un SuspendError (« JavaScript frames
     // found between WebAssembly.Suspending and WebAssembly.promising ») ; l'aiguilleur l'attrape (catch_all) et appelle
     // `refuser`, qui défait ce que decider a préparé, comme une reprise immédiate, puis prend le chemin du refus.
+    // La boucle native de _par_qt qui tourne (la plus intérieure) ne pourra plus rendre la main à la page : elle tournerait
+    // sans fin. bloquant y a empilé de quoi la quitter ; il rend alors le repli d'avant la piste 2b. Les deux refus y
+    // passent : decider sans état sauvé, et suspendre qui lève (refuser). Une boucle que Qt ouvre sans _par_qt (exec_
+    // natif dans la pompe) n'en a pas.
+    const quitter_boucle = () => {
+      const quitter = s.boucles[s.boucles.length - 1], M = s.M;
+      console.warn("qtpy6 : Qt n'a pas pu suspendre (W929)" +
+                   (quitter ? " : la boucle de _par_qt rend la main" : " : aucune boucle de _par_qt à quitter"));
+      if (!quitter) return;
+      const sans_gil = !M._PyGILState_Check();
+      if (sans_gil) M._PyEval_RestoreThread(M._PyGILState_GetThisThreadState());
+      try { quitter(); } finally { if (sans_gil) M._PyEval_SaveThread(); }
+    };
     const refuser_sans_etat = ctrl => {
       s.refus++;
+      if (s.boucles.length) quitter_boucle();
       if (ctrl) for (const [id, f] of [...minuteries])
         if (Object.values(ctrl.eventHandlers).includes(f)) { ct0(id); minuteries.delete(id); f(); }
     };
@@ -577,10 +595,10 @@ export function boucles_qt() {  // exportée pour tests/suspension_harnais.mjs
       const M = s.M, ctrl = M && M.qtSuspendResumeControl;
       let etat = null, sans_gil = false;
       const en_tache = s.tache && !s.promettant;
-      if ((s.promettant || en_tache) && ctrl) {
+      if (s.qt_peut()) {
         sans_gil = !M._PyGILState_Check();
         if (sans_gil) M._PyEval_RestoreThread(M._PyGILState_GetThisThreadState());
-        etat = saveState();
+        etat = s.refus_decider > 0 ? (s.refus_decider--, null) : saveState();  // essai : saveState sans pile
         if (!(etat && etat.stackState) && sans_gil) M._PyEval_SaveThread();
       }
       if (!(etat && etat.stackState)) { refuser_sans_etat(ctrl); return 0; }
@@ -598,6 +616,8 @@ export function boucles_qt() {  // exportée pour tests/suspension_harnais.mjs
     const suspendre = new WebAssembly.Suspending(() => {
       const p = pret;
       pret = null;
+      // essais seulement : le SuspendError de W929 (une frame JS au milieu), que seul Safari a montré
+      if (s.refus_force > 0) { s.refus_force--; throw new Error("qtpy6 : refus forcé (essai)"); }
       return new Promise(r => { p.ctrl.resume = r; }).then(() => { if (!p.annulee) reprendre(p); });
     });
     const refuser = () => {
@@ -608,6 +628,7 @@ export function boucles_qt() {  // exportée pour tests/suspension_harnais.mjs
       s.qtEnTache = p.qt_en_tache_avant;
       s.suspensions--;
       reprendre(p);
+      if (!s.boucles.length) console.warn("qtpy6 : suspension refusée (W929), aucune boucle de _par_qt à quitter");
       refuser_sans_etat(p.ctrl);
     };
     env.__asyncjs__qtSuspendJs = new WebAssembly.Instance(new WebAssembly.Module(AIGUILLEUR), { env: { decider, suspendre, refuser } }).exports.qt;

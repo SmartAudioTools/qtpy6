@@ -3231,3 +3231,92 @@ def test_boite_de_fichiers_qt_seulement_avec_des_lecteurs():
         print(sorted(avant), sorted(apres))
     """)
     assert sortie == "['qtpy6.web.bloquant'] ['qtpy6.boite_fichiers']"
+
+
+def test_exec_dans_une_methode_virtuelle_attend_par_la_boucle_de_qt():
+    """Piste 2b de [CAD-1] (W1725) : quand Python ne peut pas suspendre (méthode virtuelle appelée par Qt, entrée hors
+    pompe) mais que Qt le peut (``qtpy6Suspension.qt_peut`` de qtpy6web.js, seul juge), ``QDialog.exec``, ``QMenu.exec``
+    et ``QEventLoop.exec`` attendent par la boucle native de Qt (``_par_qt``) et rendent leur vrai résultat ; la doublure
+    rendait aussitôt. Si ni l'un ni l'autre ne peut, le repli reste celui d'avant : retour immédiat, ``_par_qt`` jamais
+    appelée. Ici l'aiguillage seul (le navigateur simulé n'a pas de boucle de rappels) ; la boucle native elle-même :
+    ``essais/exec_virtuelle``, Firefox et Chromium."""
+    sortie = en_navigateur("""
+        from qtpy6 import QtCore, QtWidgets
+        from qtpy6.web import bloquant
+        app = QtWidgets.QApplication([])
+        bloquant._peut_suspendre = lambda: False
+        appels, declencher = [], []
+        def par_qt(brancher):  # la boucle native, sans boucle : l'évènement attendu arrive pendant l'attente
+            appels.append(1)
+            fin = []
+            def resoudre(valeur=None):
+                fin.append(valeur)
+            brancher(resoudre)
+            declencher.pop()()
+            return fin[0] if fin else None
+        bloquant._par_qt = par_qt
+        for qt_peut in (True, False):
+            bloquant._qt_peut_suspendre = lambda: qt_peut
+            d, boucle = QtWidgets.QDialog(), QtCore.QEventLoop()
+            avant = len(appels)
+            declencher[:] = [lambda: d.done(7)]
+            r_d = d.exec()
+            declencher[:] = [lambda: boucle.exit(3)]
+            r_b = boucle.exec()
+            print(qt_peut, r_d, r_b, len(appels) - avant)
+    """)
+    lignes = sortie.splitlines()
+    assert lignes[-2] == "True 7 3 2", sortie  # attendu par Qt, vrai résultat
+    assert lignes[-1].startswith("False ") and lignes[-1].endswith(" 0") and " 7 " not in lignes[-1], sortie  # repli
+
+
+def test_exec_refuse_dans_la_boucle_de_qt_rend_la_main():
+    """Piste (b) de [CAD-1] (W1725) : Qt refuse de suspendre la boucle de ``_par_qt`` alors que ``qt_peut`` avait dit oui
+    (SuspendError de W929, une frame JavaScript au milieu, vu sur Safari seul) : ``refuser`` (qtpy6web.js) appelle la
+    sortie que ``_par_qt`` a empilée dans ``qtpy6Suspension.boucles`` ; la boucle s'arrête et l'appel rend le repli d'avant
+    (0 pour un dialogue, qui reste affiché). Sans cette sortie, la boucle tournait sans fin (page figée) : la garde de 10 s
+    le dit. Deux boucles imbriquées, seule l'intérieure refusée : l'extérieure attend toujours son vrai résultat."""
+    sortie = en_navigateur("""
+        import os, threading, types
+        threading.Timer(10, lambda: (print("FIGÉ", flush=True), os._exit(0))).start()
+        from qtpy6 import QtCore, QtWidgets
+        from qtpy6.web import bloquant
+        app = QtWidgets.QApplication([])
+        bloquant._peut_suspendre, bloquant._qt_peut_suspendre = (lambda: False), (lambda: True)
+
+        class Pile(list):
+            push = list.append
+        class Proxy:
+            def __init__(self, f): self.f = f
+            def __call__(self): self.f()
+            def destroy(self): pass
+        pile = Pile()
+        sys.modules["js"] = types.SimpleNamespace(qtpy6Suspension=types.SimpleNamespace(boucles=pile))
+        sys.modules["pyodide"], sys.modules["pyodide.ffi"] = types.ModuleType("pyodide"), types.SimpleNamespace(create_proxy=Proxy)
+
+        class Qt(QtCore.QObject):  # timerEvent : une méthode virtuelle que Qt appelle de sa boucle native (postEvent d'un
+            def __init__(self): super().__init__(); self.faire = {}  # type User et QTimer passent par la page, absente ici
+            def timerEvent(self, e):
+                self.killTimer(e.timerId())
+                self.faire.pop(e.timerId())()
+        q = Qt()
+        poster = lambda f: q.faire.__setitem__(q.startTimer(20), f)
+        refuser = lambda: pile[-1]() if pile else None  # ce que fait qtpy6web.js après un SuspendError
+
+        d = QtWidgets.QDialog()
+        poster(refuser)
+        print("seul", d.exec(), d.isVisible(), len(pile), flush=True)
+        d.done(0)
+
+        d1, d2, r2 = QtWidgets.QDialog(), QtWidgets.QDialog(), []
+        def interieure():
+            poster(refuser)
+            r2.append(d2.exec())
+            poster(lambda: d1.done(7))
+        poster(interieure)
+        print("imbriquées", d1.exec(), r2, len(pile), flush=True)
+        os._exit(0)
+    """)
+    assert "FIGÉ" not in sortie, sortie
+    assert "seul 0 True 0" in sortie, sortie
+    assert "imbriquées 7 [0] 0" in sortie, sortie
