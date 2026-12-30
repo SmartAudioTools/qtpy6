@@ -1,0 +1,26 @@
+--- a/src/corelib/kernel/qeventdispatcher_wasm.cpp
++++ b/src/corelib/kernel/qeventdispatcher_wasm.cpp
+@@ -254,8 +254,11 @@
+ bool QEventDispatcherWasm::sendTimerEvents()
+ {
+     int activatedTimers = m_timerInfo->activateTimers();
+-    if (activatedTimers > 0)
+-        updateNativeTimer();
++    // Re-arm the native timer even if no timer was activated: the native timer may fire slightly before the earliest
++    // Qt timer is due (Firefox fires setTimeout up to 1 ms early). Nothing is activated then, and without re-arming
++    // there is no native timer left: the instance suspends again with nothing to resume it, and the Qt timer never
++    // fires until some unrelated native event arrives. updateNativeTimer() keeps an armed timer with the same target.
++    updateNativeTimer();
+     return activatedTimers > 0;
+ }
+ 
+@@ -504,7 +507,8 @@
+         return;
+     }
+ 
+-    auto milliWait = std::chrono::duration_cast<std::chrono::milliseconds>(*nanoWait);
++    // Round up: a native timer that fires before the earliest Qt timer is due activates nothing.
++    auto milliWait = std::chrono::ceil<std::chrono::milliseconds>(*nanoWait);
+     const auto newTargetTime = m_timerInfo->currentTime + milliWait;
+ 
+     // Keep existing timer if the timeout has not changed.
