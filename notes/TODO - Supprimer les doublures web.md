@@ -35,7 +35,7 @@ Mo téléchargés), et que perd-on ? Rendu : une note `notes/AAAA-MM-JJ - Suppre
 - [ ] **`exec_` natif (QMenu.exec_, QDialog.exec_) appelé directement dans la pompe** (W1725, 30/12/2026, scénarios A
   et D de `essais/exec_virtuelle`) : Qt y ouvre sa propre boucle sans passer par `_par_qt` ; si Qt y refuse la
   suspension (SuspendError de W929, une frame JavaScript entre Qt et l'entrée promettante, Safari seul), rien de qtpy6
-  ne peut la quitter et la page fige. Non reproduit hors refus forcé ; aucun appel de SmartTeacher n'y passe. Piste :
+  ne peut la quitter et la page fige. Non reproduit hors refus forcé. Aucun appel de SmartTeacher n'y passe : `grep -rn -E "\.exec_\(" --include=*.py` sur `SmartTeacher/QCM/` (tout, correction comprise) et sur `qtpy6/` ne rend rien (W1725, 30/12/2026) ; le lecteur n'appelle que `exec`, doublé. Piste :
   faire passer aussi `exec_` par `_par_qt`, ou une sortie au refus dans Qt lui-même (rapport pour Qt).
 - [ ] **`QFontDatabase.systemFont(FixedFont)`** : embarquer une police à chasse fixe dans Qt plutôt que prendre la
   première chargée par l'application.
