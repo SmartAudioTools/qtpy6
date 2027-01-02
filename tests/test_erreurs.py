@@ -80,6 +80,16 @@ def test_boite_selectionnable_sans_toucher_au_style(app):
     app.setStyleSheet("")
 
 
+def test_boite_se_ferme_par_echap(app):
+    # [AUD-103] SmartFramework, 02/01/2027 : avec Ok et « Copier » (ActionRole), Qt ne trouve aucun bouton d'échappement
+    # seul ; Échap et la croix ne fermaient plus la boîte
+    from qtpy6.QtTest import QTest
+    b = erreurs.boite("Traceback ...")
+    b.show()
+    QTest.keyClick(b, Qt.Key.Key_Escape)
+    assert not b.isVisible()
+
+
 def test_crochet_tolerant_a_une_valeur_qui_n_est_pas_une_exception(capsys):
     """[L-80] SmartTeacher, Safari 27 : ``sys.excepthook`` appelé avec une fonction en valeur et un texte en trace ;
     ``traceback.print_exception`` levait « 'str' object has no attribute 'tb_frame' » et perdait l'appelant."""

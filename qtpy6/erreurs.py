@@ -59,7 +59,8 @@ def boite(message):
     b = QMessageBox(QMessageBox.Icon.Critical, "Critical Error", texte)
     b.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard
                               | Qt.TextInteractionFlag.LinksAccessibleByMouse)
-    b.addButton(QMessageBox.StandardButton.Ok)
+    ok = b.addButton(QMessageBox.StandardButton.Ok)
+    b.setEscapeButton(ok)  # avec « Copier » en plus, Qt ne trouve plus seul le bouton d'Échap et de la croix ([AUD-103])
     # la trace entière d'un clic, sans avoir à la sélectionner (demande de l'utilisateur, 03/10/2026)
     copier = b.addButton("Copier", QMessageBox.ButtonRole.ActionRole)
     copier.clicked.connect(lambda: QApplication.clipboard().setText(texte))
